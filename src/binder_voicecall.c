@@ -181,6 +181,7 @@ typedef struct binder_voicecall_lastcause_data {
 typedef struct binder_voicecall_info {
     struct ofono_call oc;
     BinderExtCall* ext; /* Not a ref */
+    enum ofono_voicecall_bearer bearer;
 } BinderVoiceCallInfo;
 
 #define ANSWER_FLAGS BINDER_EXT_CALL_ANSWER_NO_FLAGS
@@ -403,6 +404,8 @@ binder_voicecall_info_ext_new(
     struct ofono_call* oc = &call->oc;
 
     ofono_call_init(oc);
+    call->bearer = (ci->flags & BINDER_EXT_CALL_FLAG_IWLAN) ?
+        OFONO_VOICECALL_BEARER_IWLAN : OFONO_VOICECALL_BEARER_CELLULAR;
 
     oc->status = binder_voicecall_ext_call_state_to_ofono(ci->state);
     oc->id = ci->call_id;
@@ -809,16 +812,19 @@ binder_voicecall_set_calls(
                         self->dial_state = VOICECALL_DIAL_CALL_APPEARED;
                     }
                 }
-                ofono_voicecall_notify(vc, &nc->oc);
+                ofono_voicecall_notify_with_bearer(vc, &nc->oc, nc->bearer);
             }
 
             n = n->next;
 
         } else {
             /* Both old and new call exist */
-            if (!binder_voicecall_ofono_call_equal(&nc->oc, &oc->oc) &&
-                nc->oc.type == OFONO_CALL_MODE_VOICE) {
-                ofono_voicecall_notify(vc, &nc->oc);
+            if (nc->oc.type == OFONO_CALL_MODE_VOICE) {
+                if (!binder_voicecall_ofono_call_equal(&nc->oc, &oc->oc)) {
+                    ofono_voicecall_notify_with_bearer(vc, &nc->oc, nc->bearer);
+                } else if (nc->bearer != oc->bearer) {
+                    ofono_voicecall_bearer_notify(vc, nc->oc.id, nc->bearer);
+                }
             }
             n = n->next;
             o = o->next;
@@ -1229,13 +1235,35 @@ binder_voicecall_ext_dial_cb(
 
 static
 gboolean
+binder_voicecall_ims_voice_capable(
+    const BinderImsReg* ims)
+{
+    return ims && ims->registered && (ims->caps & OFONO_IMS_VOICE_CAPABLE);
+}
+
+static
+gboolean
 binder_voicecall_can_ext_dial(
     BinderVoiceCall* self)
 {
     return self->ext && (!(binder_ext_call_get_interface_flags
         (self->ext) & BINDER_EXT_CALL_INTERFACE_FLAG_IMS_REQUIRED) ||
-        (self->ims_reg && self->ims_reg->registered &&
-        (self->ims_reg->caps & OFONO_IMS_VOICE_CAPABLE)));
+        binder_voicecall_ims_voice_capable(self->ims_reg));
+}
+
+static
+ofono_bool_t
+binder_voicecall_can_dial_offline(
+    struct ofono_voicecall* vc)
+{
+    BinderVoiceCall* self = binder_voicecall_get_data(vc);
+    const BinderImsReg* ims = self ? self->ims_reg : NULL;
+
+    return binder_voicecall_ims_voice_capable(ims) &&
+        ims->registration_technology ==
+            BINDER_EXT_IMS_REGISTRATION_TECHNOLOGY_IWLAN &&
+        (binder_ext_call_get_interface_flags(self->ext) &
+            BINDER_EXT_CALL_INTERFACE_FLAG_IMS_SUPPORT);
 }
 
 static
@@ -1312,7 +1340,9 @@ binder_voicecall_dial(
 
     /* Try the ext first */
     binder_ext_call_cancel(self->ext, self->ext_req_id);
-    if (binder_voicecall_can_ext_dial(self)) {
+    if (ofono_modem_get_online(ofono_voicecall_get_modem(vc)) ?
+        binder_voicecall_can_ext_dial(self) :
+        binder_voicecall_can_dial_offline(vc)) {
         DBG_(self, "ext %s,%d,0", phstr, clir);
         self->ext_req_id = binder_ext_call_dial(self->ext, phstr, ph->type,
             binder_voicecall_ext_clir(clir), BINDER_EXT_CALL_DIAL_FLAGS_NONE,
@@ -1323,6 +1353,14 @@ binder_voicecall_dial(
         }
     } else {
         self->ext_req_id = 0;
+    }
+
+    /* Never fall back to a cellular radio request while RF is offline. */
+    if (!ofono_modem_get_online(ofono_voicecall_get_modem(vc))) {
+        struct ofono_error err;
+
+        cb(binder_error_failure(&err), data);
+        return;
     }
 
     /* Default action */
@@ -2505,6 +2543,8 @@ binder_voicecall_probe(
     binder_voicecall_clear_dtmf_queue(self);
     gutil_idle_queue_add(self->idleq, binder_voicecall_register, self);
     ofono_voicecall_set_data(vc, self);
+    ofono_voicecall_set_offline_dial_check(vc,
+        binder_voicecall_can_dial_offline);
     return 0;
 }
 
@@ -2516,6 +2556,7 @@ binder_voicecall_remove(
     BinderVoiceCall* self = binder_voicecall_get_data(vc);
 
     DBG_(self, "");
+    ofono_voicecall_set_offline_dial_check(vc, NULL);
     g_slist_free_full(self->calls, binder_voicecall_info_free);
 
     gutil_source_remove(self->dtmf_timer_id);
@@ -2640,6 +2681,7 @@ binder_voicecall_info_new_hidl(
     struct ofono_call* oc = &call->oc;
 
     ofono_call_init(oc);
+    call->bearer = OFONO_VOICECALL_BEARER_CELLULAR;
 
     oc->status = rc->state;
     oc->id = rc->index;
@@ -2915,6 +2957,7 @@ binder_voicecall_info_new_aidl(
             call = g_slice_new0(BinderVoiceCallInfo);
             oc = &call->oc;
             ofono_call_init(oc);
+            call->bearer = OFONO_VOICECALL_BEARER_CELLULAR;
 
             oc->id = index;
             oc->status = state;

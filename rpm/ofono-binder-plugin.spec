@@ -11,12 +11,11 @@ Source: %{name}-%{version}.tar.bz2
 %define libgbinder_version 1.1.49
 %define libgbinder_radio_version 1.6.5
 %define libmce_version 1.0.6
-%define libofonobinderpluginext_version 1.1.22
 %define glib_version 2.32
-%define ofono_version 1.29+git8
+%define ofono_version 1.29+git21
 
 BuildRequires: pkgconfig
-BuildRequires: ofono-devel >= %{ofono_version}
+BuildRequires: ofono-devel > %{ofono_version}
 BuildRequires: pkgconfig(libgbinder) >= %{libgbinder_version}
 BuildRequires: pkgconfig(libgbinder-radio) >= %{libgbinder_radio_version}
 BuildRequires: pkgconfig(libglibutil) >= %{libglibutil_version}
@@ -30,8 +29,8 @@ BuildRequires: pkgconfig(rpm)
 # make_build macro appeared in rpm 4.12
 %{!?make_build:%define make_build make %{_smp_mflags}}
 
-Requires: ofono >= %{ofono_version}
-Requires: libofonobinderpluginext >= %{libofonobinderpluginext_version}
+Requires: ofono > %{ofono_version}
+Requires: libofonobinderpluginext >= %{version}
 Requires: libgbinder >= %{libgbinder_version}
 Requires: libgbinder-radio >= %{libgbinder_radio_version}
 Requires: libglibutil >= %{libglibutil_version}
