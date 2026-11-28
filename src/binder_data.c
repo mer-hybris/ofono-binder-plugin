@@ -2287,6 +2287,27 @@ binder_data_api_read_get_data_call_list_resp_hidl_1_6(
     }
 }
 
+/*
+ * The safe_unions of setupDataCall_1_6, only ever sent as noinit (all zero,
+ * no embedded buffers): a discriminator, then the union, aligned.
+ */
+typedef struct binder_data_optional_slice_info {
+    guint8 discriminator;
+    RadioSliceInfo value;     /* 4-aligned of its own */
+} BinderDataOptionalSliceInfo;
+G_STATIC_ASSERT(G_STRUCT_OFFSET(BinderDataOptionalSliceInfo, value) == 4);
+G_STATIC_ASSERT(sizeof(BinderDataOptionalSliceInfo) == 24);
+
+/* TrafficDescriptor: OptionalDnn and OptionalOsAppId, 24 bytes each */
+typedef struct binder_data_optional_traffic_descriptor {
+    guint8 discriminator;
+    guint8 padding[7];        /* The union is 8-aligned */
+    guint8 value[48];
+} BinderDataOptionalTrafficDescriptor;
+G_STATIC_ASSERT(G_STRUCT_OFFSET(BinderDataOptionalTrafficDescriptor,
+    value) == 8);
+G_STATIC_ASSERT(sizeof(BinderDataOptionalTrafficDescriptor) == 56);
+
 static
 void
 binder_data_api_write_setup_data_call_args_hidl_1_6(
@@ -2309,8 +2330,12 @@ binder_data_api_write_setup_data_call_args_hidl_1_6(
     binder_data_api_write_setup_data_call_args_hidl_1_5(args, setup, config,
         tech);
     gbinder_writer_append_int32(args, 0);    /* pduSessionId */
-    gbinder_writer_append_int8(args, 0);     /* sliceInfoAvailable */
-    gbinder_writer_append_int8(args, 0);     /* trafficDescriptorAvailable */
+    gbinder_writer_append_buffer_object(args, /* sliceInfo, noinit */
+        gbinder_writer_new0(args, BinderDataOptionalSliceInfo),
+        sizeof(BinderDataOptionalSliceInfo));
+    gbinder_writer_append_buffer_object(args, /* trafficDescriptor, noinit */
+        gbinder_writer_new0(args, BinderDataOptionalTrafficDescriptor),
+        sizeof(BinderDataOptionalTrafficDescriptor));
     gbinder_writer_append_bool(args, TRUE);  /* matchAllRuleAllowed */
 }
 
