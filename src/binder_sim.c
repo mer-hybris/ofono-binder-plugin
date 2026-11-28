@@ -2204,6 +2204,27 @@ binder_sim_close_channel(
     radio_request_unref(req);
 }
 
+/* As the AT driver does: the whole response, SW1 SW2 included */
+static
+void
+binder_sim_logical_access_complete(
+    ofono_sim_logical_access_cb_t cb,
+    const BinderSimIoResponse* res,
+    void* data)
+{
+    struct ofono_error err;
+    const guint len = res->data_len;
+    guchar* buf = g_malloc(len + 2);
+
+    if (len) {
+        memcpy(buf, res->data, len);
+    }
+    buf[len] = (guchar) res->sw1;
+    buf[len + 1] = (guchar) res->sw2;
+    cb(binder_error_ok(&err), buf, len + 2, data);
+    g_free(buf);
+}
+
 static
 void
 binder_sim_logical_access_get_results_cb(
@@ -2227,12 +2248,7 @@ binder_sim_logical_access_get_results_cb(
         BinderSimIoResponse* res = binder_sim_io_response_new(self, args);
 
         if (res) {
-            if (binder_sim_io_response_ok(res)) {
-                cb(binder_error_ok(&err), res->data, res->data_len, cbd->data);
-            } else {
-                cb(binder_error_sim(&err, res->sw1, res->sw2), NULL, 0,
-                    cbd->data);
-            }
+            binder_sim_logical_access_complete(cb, res, cbd->data);
             binder_sim_io_response_free(res);
             return;
         } else {
@@ -2314,12 +2330,8 @@ binder_sim_logical_access_cb(
                 binder_sim_logical_access_transmit(cbd,
                     CMD_GET_RESPONSE, 0, 0, res->sw2, NULL,
                     binder_sim_logical_access_get_results_cb);
-            } else if (binder_sim_io_response_ok(res)) {
-                cb(binder_error_ok(&err), res->data, res->data_len,
-                    cbd->data);
             } else {
-                cb(binder_error_sim(&err, res->sw1, res->sw2), NULL, 0,
-                    cbd->data);
+                binder_sim_logical_access_complete(cb, res, cbd->data);
             }
             binder_sim_io_response_free(res);
             return;

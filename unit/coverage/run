@@ -11,6 +11,8 @@ unit_ext_plugin \
 unit_ext_slot \
 unit_oplist \
 unit_radio_caps \
+unit_sim \
+unit_sim_card \
 unit_sim_settings \
 unit_util"
 
