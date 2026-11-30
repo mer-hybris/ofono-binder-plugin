@@ -142,6 +142,7 @@ typedef struct binder_sim_session_cbd {
     int ref_count;
     int channel;
     int cla;
+    GByteArray* resp; /* What the card has sent back so far */
     gpointer req_id; /* Actually RadioRequest pointer (but not a ref) */
 } BinderSimSessionCbData;
 
@@ -321,6 +322,9 @@ binder_sim_session_cbd_unref(
     if (--(cbd->ref_count) < 1) {
         binder_sim_card_sim_io_finished(cbd->card, cbd->req_id);
         binder_sim_card_unref(cbd->card);
+        if (cbd->resp) {
+            g_byte_array_free(cbd->resp, TRUE);
+        }
         gutil_slice_free(cbd);
     }
 }
@@ -2211,61 +2215,22 @@ binder_sim_close_channel(
     radio_request_unref(req);
 }
 
-/* As the AT driver does: the whole response, SW1 SW2 included */
-static
-void
-binder_sim_logical_access_complete(
-    ofono_sim_logical_access_cb_t cb,
-    const BinderSimIoResponse* res,
-    void* data)
-{
-    struct ofono_error err;
-    const guint len = res->data_len;
-    guchar* buf = g_malloc(len + 2);
-
-    if (len) {
-        memcpy(buf, res->data, len);
-    }
-    buf[len] = (guchar) res->sw1;
-    buf[len + 1] = (guchar) res->sw2;
-    cb(binder_error_ok(&err), buf, len + 2, data);
-    g_free(buf);
-}
+/*
+ * The most a chain of GET RESPONSEs may bring back. An eUICC's longest
+ * answer (AuthenticateServer, with two certificates) is a few kilobytes;
+ * this only stops a card that keeps answering 61 xx for ever.
+ */
+#define LOGICAL_ACCESS_MAX_RESPONSE (64 * 1024)
 
 static
 void
-binder_sim_logical_access_get_results_cb(
+binder_sim_logical_access_cb(
     RadioRequest* req,
     RADIO_TX_STATUS status,
     RADIO_RESP resp,
     RADIO_ERROR error,
     const GBinderReader* args,
-    gpointer user_data)
-{
-    BinderSimSessionCbData* cbd = user_data;
-    ofono_sim_logical_access_cb_t cb = cbd->cb;
-    BinderSim* self = cbd->self;
-    struct ofono_error err;
-
-    if (status != RADIO_TX_STATUS_OK) {
-        DBG_(self, "iccTransmitApduLogicalChannel tx failed");
-    } else if (error != RADIO_ERROR_NONE) {
-        ofono_error("APDU transmit error %s", binder_radio_error_string(error));
-    } else {
-        BinderSimIoResponse* res = binder_sim_io_response_new(self, args);
-
-        if (res) {
-            binder_sim_logical_access_complete(cb, res, cbd->data);
-            binder_sim_io_response_free(res);
-            return;
-        } else {
-            ofono_error("Failed to parse APDU response");
-        }
-    }
-
-    /* Error path */
-    cb(binder_error_failure(&err), NULL, 0, cbd->data);
-}
+    gpointer user_data);
 
 static
 void
@@ -2275,15 +2240,14 @@ binder_sim_logical_access_transmit(
     int p1,
     int p2,
     int p3,
-    const char* hex_data,
-    RadioRequestCompleteFunc cb)
+    const char* hex_data)
 {
     BinderSim* self = cbd->self;
     const BinderSimApi* api = self->api;
     GBinderWriter args;
     RadioRequest* req = radio_request_new2(self->g,
-        api->icc_transmit_apdu_logical_channel_req, &args, cb,
-        binder_sim_session_cbd_unref, cbd);
+        api->icc_transmit_apdu_logical_channel_req, &args,
+        binder_sim_logical_access_cb, binder_sim_session_cbd_unref, cbd);
 
     DBG_(self, "session=%u,cmd=%02X,%02X,%02X,%02X,%02X,%s", cbd->channel,
         cbd->cla, ins, p1, p2, p3, hex_data);
@@ -2292,6 +2256,66 @@ binder_sim_logical_access_transmit(
     radio_request_set_timeout(req, SIM_IO_TIMEOUT_SECS * 1000);
     binder_sim_session_cbd_start(cbd, req);
     radio_request_unref(req);
+}
+
+/*
+ * One answer from the card, to the command or to a GET RESPONSE.
+ *
+ * TS 102 221
+ * 7.3.1.1.5.2 Case 4 commands
+ *
+ * If the UICC receives a case 4 command, after processing
+ * the data sent with the C-APDU, it shall return:
+ *
+ * a) procedure bytes '61 xx' instructing the transport
+ * layer of the terminal to issue a GET RESPONSE command
+ * with a maximum length of 'xx'; or
+ * b) status indicating a warning or error condition (but
+ * not SW1 SW2 = '90 00').
+ *
+ * The GET RESPONSE command so issued is then treated as
+ * described for case 2 commands.
+ *
+ * A GET RESPONSE can itself end in 61 xx with data before it: there is
+ * more to come. Every piece is kept and the GET RESPONSEs go on until the
+ * card says something else, so oFono gets the whole response once, with
+ * the card's last status word, as the AT driver gives it. A modem may
+ * also hand back data with the first 61 xx; that is kept too.
+ */
+static
+void
+binder_sim_logical_access_response(
+    BinderSimSessionCbData* cbd,
+    const BinderSimIoResponse* res)
+{
+    if (res->data_len) {
+        if (!cbd->resp) {
+            cbd->resp = g_byte_array_sized_new(res->data_len + 2);
+        }
+        g_byte_array_append(cbd->resp, res->data, res->data_len);
+    }
+
+    if (res->sw1 == 0x61) {
+        if (cbd->resp && cbd->resp->len > LOGICAL_ACCESS_MAX_RESPONSE) {
+            struct ofono_error err;
+
+            ofono_error("APDU response too long");
+            cbd->cb(binder_error_failure(&err), NULL, 0, cbd->data);
+        } else {
+            binder_sim_logical_access_transmit(cbd, CMD_GET_RESPONSE,
+                0, 0, res->sw2, NULL);
+        }
+    } else {
+        struct ofono_error err;
+        const guint8 sw[2] = { (guint8) res->sw1, (guint8) res->sw2 };
+
+        if (!cbd->resp) {
+            cbd->resp = g_byte_array_sized_new(2);
+        }
+        g_byte_array_append(cbd->resp, sw, 2);
+        cbd->cb(binder_error_ok(&err), cbd->resp->data, cbd->resp->len,
+            cbd->data);
+    }
 }
 
 static
@@ -2305,7 +2329,6 @@ binder_sim_logical_access_cb(
     gpointer user_data)
 {
     BinderSimSessionCbData* cbd = user_data;
-    ofono_sim_logical_access_cb_t cb = cbd->cb;
     BinderSim* self = cbd->self;
     struct ofono_error err;
 
@@ -2317,29 +2340,7 @@ binder_sim_logical_access_cb(
         BinderSimIoResponse* res = binder_sim_io_response_new(self, args);
 
         if (res) {
-            /*
-             * TS 102 221
-             * 7.3.1.1.5.2 Case 4 commands
-             *
-             * If the UICC receives a case 4 command, after processing
-             * the data sent with the C-APDU, it shall return:
-             *
-             * a) procedure bytes '61 xx' instructing the transport
-             * layer of the terminal to issue a GET RESPONSE command
-             * with a maximum length of 'xx'; or
-             * b) status indicating a warning or error condition (but
-             * not SW1 SW2 = '90 00').
-             *
-             * The GET RESPONSE command so issued is then treated as
-             * described for case 2 commands.
-             */
-            if (res->sw1 == 0x61) {
-                binder_sim_logical_access_transmit(cbd,
-                    CMD_GET_RESPONSE, 0, 0, res->sw2, NULL,
-                    binder_sim_logical_access_get_results_cb);
-            } else {
-                binder_sim_logical_access_complete(cb, res, cbd->data);
-            }
+            binder_sim_logical_access_response(cbd, res);
             binder_sim_io_response_free(res);
             return;
         } else {
@@ -2348,9 +2349,8 @@ binder_sim_logical_access_cb(
     }
 
     /* Error */
-    cb(binder_error_failure(&err), NULL, 0, cbd->data);
+    cbd->cb(binder_error_failure(&err), NULL, 0, cbd->data);
 }
-
 
 static
 void
@@ -2378,7 +2378,7 @@ binder_sim_logical_access(
     }
 
     binder_sim_logical_access_transmit(cbd, pdu[1], pdu[2], pdu[3], pdu[4],
-        hex_data, binder_sim_logical_access_cb);
+        hex_data);
     binder_sim_session_cbd_unref(cbd);
     g_free(tmp);
 }
