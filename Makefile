@@ -11,8 +11,7 @@
 # ofono.pc adds -export-symbols-regex linker option which doesn't  work
 # on all platforms.
 #
-
-LDPKGS = libgbinder-radio libgbinder libmce-glib libglibutil gobject-2.0 glib-2.0
+LDPKGS += libgbinder-radio libgbinder libglibutil gobject-2.0 glib-2.0
 PKGS = ofono $(LDPKGS)
 
 #
@@ -62,6 +61,7 @@ SRC = \
   binder_radio.c \
   binder_radio_caps.c \
   binder_radio_settings.c \
+  binder_system.c \
   binder_sim.c \
   binder_sim_card.c \
   binder_sim_settings.c \
@@ -71,6 +71,15 @@ SRC = \
   binder_util.c \
   binder_voicecall.c \
   binder_plugin.c
+
+# System specific part
+
+SYSTEM ?= mce
+
+SRC += binder_system_$(SYSTEM).c
+ifeq ($(SYSTEM),mce)
+LDPKGS += libmce-glib
+endif
 
 #
 # Directories
