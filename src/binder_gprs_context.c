@@ -1,6 +1,7 @@
 /*
  *  oFono - Open Source Telephony - binder based adaptation
  *
+ *  Copyright (C) 2026 Jolla Mobile Ltd
  *  Copyright (C) 2021-2022 Jolla Ltd.
  *  Copyright (C) 2025 Slava Monich <slava@monich.com>
  *
@@ -23,7 +24,6 @@
 #include "binder_util.h"
 
 #include <ofono/log.h>
-#include <ofono/mtu-limit.h>
 #include <ofono/watch.h>
 
 #include <gutil_strv.h>
@@ -33,8 +33,6 @@
 #include <stdlib.h>
 
 #define CTX_ID_NONE ((unsigned int)(-1))
-
-#define MAX_MMS_MTU 1280
 
 typedef struct binder_gprs_context_call {
     BinderDataRequest* req;
@@ -46,7 +44,6 @@ typedef struct binder_gprs_context_call {
 typedef struct binder_gprs_context {
     struct ofono_gprs_context* gc;
     struct ofono_watch* watch;
-    struct ofono_mtu_limit* mtu_limit;
     BinderNetwork* network;
     BinderData* data;
     char* log_prefix;
@@ -111,10 +108,6 @@ binder_gprs_context_free_active_call(
         binder_data_remove_handler(self->data, self->calls_changed_id);
         self->calls_changed_id = 0;
     }
-    if (self->mtu_limit) {
-        ofono_mtu_limit_free(self->mtu_limit);
-        self->mtu_limit = NULL;
-    }
 }
 
 static
@@ -126,17 +119,6 @@ binder_gprs_context_set_active_call(
     if (call) {
         binder_data_call_free(self->active_call);
         self->active_call = binder_data_call_dup(call);
-        if (ofono_gprs_context_get_type(self->gc) ==
-            OFONO_GPRS_CONTEXT_TYPE_MMS) {
-            /*
-             * Some MMS providers have a problem with MTU greater than 1280.
-             * Let's be safe.
-             */
-            if (!self->mtu_limit) {
-                self->mtu_limit = ofono_mtu_limit_new(MAX_MMS_MTU);
-            }
-        }
-        ofono_mtu_limit_set_ifname(self->mtu_limit, call->ifname);
         binder_data_call_grab(self->data, call->cid, self);
     } else {
         binder_gprs_context_free_active_call(self);
@@ -700,7 +682,6 @@ binder_gprs_context_remove(
     binder_data_unref(self->data);
     binder_network_unref(self->network);
     binder_data_call_free(self->active_call);
-    ofono_mtu_limit_free(self->mtu_limit);
     ofono_watch_unref(self->watch);
 
     g_free(self->log_prefix);
