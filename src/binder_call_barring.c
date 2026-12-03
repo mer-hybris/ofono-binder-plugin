@@ -17,6 +17,7 @@
 #include "binder_call_barring.h"
 #include "binder_log.h"
 #include "binder_modem.h"
+#include "binder_radio.h"
 #include "binder_sim_card.h"
 #include "binder_util.h"
 
@@ -44,6 +45,11 @@ typedef struct binder_call_barring {
     RadioRequestGroup* network_g;
     char* log_prefix;
     guint register_id;
+    BinderRadio* radio;
+    gulong card_app_event_id;
+    gulong radio_state_event_id;
+    gboolean query_answered;
+    gboolean not_supported;
 } BinderCallBarring;
 
 typedef struct binder_call_barring_callback_data {
@@ -97,6 +103,38 @@ binder_call_barring_callback_data_free(
     g_slice_free(BinderCallBarringCbData, cbd);
 }
 
+/* A modem that refused the queries is asked again once this may change */
+static
+void
+binder_call_barring_forget(
+    BinderCallBarring* self)
+{
+    if (self->not_supported) {
+        DBG_(self, "will ask the modem again");
+    }
+    self->not_supported = FALSE;
+    self->query_answered = FALSE;
+}
+
+static
+void
+binder_call_barring_card_app_changed(
+    BinderSimCard* card,
+    void* user_data)
+{
+    binder_call_barring_forget(user_data);
+}
+
+static
+void
+binder_call_barring_radio_state_changed(
+    BinderRadio* radio,
+    BINDER_RADIO_PROPERTY property,
+    void* user_data)
+{
+    binder_call_barring_forget(user_data);
+}
+
 static
 RadioRequest*
 binder_call_barring_req_new(
@@ -113,13 +151,10 @@ binder_call_barring_req_new(
         binder_call_barring_callback_data_new(self, cb, data));
 
     /*
-     * Supplementary service requests may take a long time. Make them
-     * blocking to avoid disturbing the modem while it's talking to the
-     * carrier. These requests are typically initiated by the user from
-     * the system settings.
+     * Supplementary service requests may take a long time. Not blocking:
+     * that would hold up call control or SIM I/O on the same client.
      */
     radio_request_set_timeout(req, BINDER_SS_TIMEOUT_MS);
-    radio_request_set_blocking(req, TRUE);
     return req;
 }
 
@@ -129,6 +164,7 @@ binder_call_barring_query_ok(
     const BinderCallBarringCbData* cbd,
     const GBinderReader* args)
 {
+    BinderCallBarring* self = cbd->self;
     GBinderReader reader;
     gint32 response;
 
@@ -149,7 +185,8 @@ binder_call_barring_query_ok(
     if (gbinder_reader_read_int32(&reader, &response)) {
         struct ofono_error err;
 
-        DBG_(cbd->self, "Active services: %d", response);
+        DBG_(self, "Active services: %d", response);
+        self->query_answered = TRUE;
         cbd->cb.query(binder_error_ok(&err), response, cbd->data);
         return TRUE;
     }
@@ -174,6 +211,13 @@ binder_call_barring_query_cb(
     } else if (error != RADIO_ERROR_NONE) {
         ofono_warn("Call Barring query error %s",
             binder_radio_error_string(error));
+
+        /* A modem which has answered does support this */
+        if (error == RADIO_ERROR_REQUEST_NOT_SUPPORTED &&
+            !cbd->self->query_answered) {
+            ofono_info("Call Barring not supported, not asking again");
+            cbd->self->not_supported = TRUE;
+        }
     } else if (binder_call_barring_query_ok(cbd, args)) {
         return;
     }
@@ -192,7 +236,23 @@ binder_call_barring_query(
     BinderCallBarring* self = ofono_call_barring_get_data(b);
     const BinderCallBarringApi* api = self->api;
     GBinderWriter args;
-    RadioRequest* req = binder_call_barring_req_new(self, self->sim_g,
+    RadioRequest* req;
+
+    /* oFono copes with the callback being called from here */
+    if (self->not_supported) {
+        struct ofono_error err;
+
+        DBG_(self, "lock: %s, not supported", lock);
+        cb(binder_error_failure(&err), 0, data);
+        return;
+    }
+
+    /* As for call forwarding and waiting: 22.030 Annex C, no class = all */
+    if (cls == BEARER_CLASS_DEFAULT) {
+        cls = RADIO_SERVICE_CLASS_NONE;
+    }
+
+    req = binder_call_barring_req_new(self, self->sim_g,
         api->sim_get_facility_lock_for_app_req, &args,
         binder_call_barring_query_cb, BINDER_CB(cb), data);
 
@@ -241,6 +301,8 @@ binder_call_barring_set_cb(
         ofono_error("Call Barring Set error %s",
             binder_radio_error_string(error));
     } else {
+        /* oFono reads the barrings back after setting one */
+        binder_call_barring_forget(cbd->self);
         cb(binder_error_ok(&err), cbd->data);
         return;
     }
@@ -397,6 +459,12 @@ binder_call_barring_probe(
     self->sim_g = radio_request_group_new(sim_client);
     self->network_g = radio_request_group_new(modem->clients.network_client);
     self->log_prefix = binder_dup_prefix(modem->log_prefix);
+    self->radio = binder_radio_ref(modem->radio);
+    self->card_app_event_id = binder_sim_card_add_app_changed_handler(
+        self->card, binder_call_barring_card_app_changed, self);
+    self->radio_state_event_id = binder_radio_add_property_handler(
+        self->radio, BINDER_RADIO_PROPERTY_STATE,
+        binder_call_barring_radio_state_changed, self);
     self->register_id = g_idle_add(binder_call_barring_register, self);
 
     DBG_(self, "%s api", api->name);
@@ -413,6 +481,9 @@ binder_call_barring_remove(
 
     DBG_(self, "");
     gutil_source_remove(self->register_id);
+    binder_radio_remove_handler(self->radio, self->radio_state_event_id);
+    binder_radio_unref(self->radio);
+    binder_sim_card_remove_handler(self->card, self->card_app_event_id);
     binder_sim_card_unref(self->card);
     radio_request_group_cancel(self->sim_g);
     radio_request_group_unref(self->sim_g);
