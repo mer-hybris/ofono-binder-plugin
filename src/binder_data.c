@@ -135,7 +135,7 @@ typedef struct binder_data_object {
     gulong io_event_id[IO_EVENT_COUNT];
     gulong settings_event_id[SETTINGS_EVENT_COUNT];
     gulong network_client_restricted_state_change_id;
-    GHashTable* grab;
+    GHashTable* call_info; /* cid => BinderDataCallInfo */
     gboolean downgraded_tech; /* Status 55 workaround */
 } BinderDataObject;
 
@@ -146,6 +146,11 @@ G_DEFINE_TYPE(BinderDataObject, binder_data_object, BINDER_TYPE_BASE)
 #define THIS_TYPE binder_data_object_get_type()
 #define THIS(obj) G_TYPE_CHECK_INSTANCE_CAST(obj, THIS_TYPE, BinderDataObject)
 BINDER_BASE_ASSERT_COUNT(BINDER_DATA_PROPERTY_COUNT);
+
+typedef struct binder_data_call_info {
+    char* apn;
+    GHashTable* refs;
+} BinderDataCallInfo;
 
 typedef enum binder_data_request_flags {
     DATA_REQUEST_NO_FLAGS = 0,
@@ -427,6 +432,34 @@ binder_data_object_set_data_allowed_request_new(
 }
 
 /*==========================================================================*
+ * BinderDataCallInfo
+ *==========================================================================*/
+
+static
+BinderDataCallInfo*
+binder_data_call_info_new(
+    const char* apn)
+{
+    BinderDataCallInfo* ci = g_slice_new0(BinderDataCallInfo);
+
+    ci->apn = g_strdup(apn);
+    ci->refs = g_hash_table_new(g_direct_hash, g_direct_equal);
+    return ci;
+}
+
+static
+void
+binder_data_call_info_destroy(
+    gpointer user_data)
+{
+    BinderDataCallInfo* ci = user_data;
+
+    g_free(ci->apn);
+    g_hash_table_destroy(ci->refs);
+    gutil_slice_free(ci);
+}
+
+/*==========================================================================*
  * BinderDataCall
  *==========================================================================*/
 
@@ -577,6 +610,47 @@ binder_data_call_find(
     return NULL;
 }
 
+/* extern */
+const BinderDataCall*
+binder_data_call_find_apn(
+    BinderData* data,
+    const char* apn)
+{
+    BinderDataObject* self = binder_data_cast(data);
+
+    if (self) {
+        GHashTableIter it;
+        gpointer key, value;
+
+        g_hash_table_iter_init(&it, self->call_info);
+        while (g_hash_table_iter_next(&it, &key, &value)) {
+            const BinderDataCallInfo* ci = value;
+
+            if (!g_strcmp0(ci->apn, apn)) {
+                return binder_data_call_find(data->calls, GPOINTER_TO_INT(key));
+            }
+        }
+    }
+    return NULL;
+}
+
+/* extern */
+gboolean
+binder_data_call_in_use(
+    BinderData* data,
+    int cid)
+{
+    BinderDataObject* self = binder_data_cast(data);
+
+    if (self) {
+        BinderDataCallInfo* ci = g_hash_table_lookup(self->call_info,
+            GINT_TO_POINTER(cid));
+
+        return ci && g_hash_table_size(ci->refs) > 0;
+    }
+    return FALSE;
+}
+
 static
 void
 binder_data_set_calls(
@@ -597,8 +671,8 @@ binder_data_set_calls(
         binder_base_queue_property_change(base, BINDER_DATA_PROPERTY_CALLS);
     }
 
-    /* Clean up the grab table */
-    g_hash_table_iter_init(&it, self->grab);
+    /* Clean up the info table */
+    g_hash_table_iter_init(&it, self->call_info);
     while (g_hash_table_iter_next(&it, &key, NULL)) {
         const int cid = GPOINTER_TO_INT(key);
 
@@ -615,7 +689,7 @@ binder_data_set_calls(
             const BinderDataCall* dc = l->data;
 
             key = GINT_TO_POINTER(dc->cid);
-            if (!g_hash_table_contains(self->grab, key)) {
+            if (!g_hash_table_contains(self->call_info, key)) {
                 DBG_(self, "stray call %u", dc->cid);
                 if (dc->cid > 0) {
                     binder_data_call_deact_cid(self, dc->cid);
@@ -1164,7 +1238,9 @@ binder_data_call_setup_cb(
         if (!binder_data_call_list_contains(data->calls, call)) {
             data->calls = g_slist_insert_sorted(data->calls, call,
                 binder_data_call_compare);
-            DBG_(self, "new data call");
+            DBG_(self, "new data call %u '%s'", call->cid, setup->apn);
+            g_hash_table_insert(self->call_info, GINT_TO_POINTER(call->cid),
+                binder_data_call_info_new(setup->apn));
             binder_base_queue_property_change(base, BINDER_DATA_PROPERTY_CALLS);
             free_call = NULL;
         }
@@ -1330,6 +1406,7 @@ binder_data_call_deact_cb(
         if (call) {
             DBG_(self, "removing call %d", deact->cid);
             data->calls = g_slist_remove(data->calls, call);
+            g_hash_table_remove(self->call_info, GINT_TO_POINTER(deact->cid));
         }
     }
 
@@ -3028,15 +3105,15 @@ binder_data_call_grab(
 {
     BinderDataObject* self = binder_data_cast(data);
 
-    if (self && cookie && binder_data_call_find(data->calls, cid)) {
-        gpointer key = GINT_TO_POINTER(cid);
-        void* prev = g_hash_table_lookup(self->grab, key);
+    if (self && cookie) {
+        BinderDataCallInfo* ci = g_hash_table_lookup(self->call_info,
+            GINT_TO_POINTER(cid));
 
-        if (!prev) {
-            g_hash_table_insert(self->grab, key, cookie);
+        if (ci) {
+            g_hash_table_add(ci->refs, cookie);
+            DBG("data call %d '%s' %u ref(s)", cid, ci->apn,
+                g_hash_table_size(ci->refs));
             return TRUE;
-        } else {
-            return (prev == cookie);
         }
     }
     return FALSE;
@@ -3051,7 +3128,14 @@ binder_data_call_release(
     BinderDataObject* self = binder_data_cast(data);
 
     if (self && cookie) {
-        g_hash_table_remove(self->grab, GUINT_TO_POINTER(cid));
+        BinderDataCallInfo* ci = g_hash_table_lookup(self->call_info,
+            GINT_TO_POINTER(cid));
+
+        if (ci) {
+            g_hash_table_remove(ci->refs, cookie);
+            DBG("data call %d '%s' %u ref(s)", cid, ci->apn,
+                g_hash_table_size(ci->refs));
+        }
     }
 }
 
@@ -3061,7 +3145,8 @@ binder_data_object_init(
     BinderDataObject* self)
 {
     self->api = &binder_data_api_hidl;
-    self->grab = g_hash_table_new(g_direct_hash, g_direct_equal);
+    self->call_info = g_hash_table_new_full(g_direct_hash, g_direct_equal,
+        NULL, binder_data_call_info_destroy);
 }
 
 static
@@ -3096,7 +3181,7 @@ binder_data_object_finalize(
     binder_data_manager_unref(self->dm);
     binder_data_call_list_free(data->calls);
 
-    g_hash_table_destroy(self->grab);
+    g_hash_table_destroy(self->call_info);
     g_free(self->log_prefix);
 
     G_OBJECT_CLASS(PARENT_CLASS)->finalize(object);

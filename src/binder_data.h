@@ -233,6 +233,18 @@ binder_data_call_find(
     int cid)
     BINDER_INTERNAL;
 
+const BinderDataCall*
+binder_data_call_find_apn(
+    BinderData* data,
+    const char* apn)
+    BINDER_INTERNAL;
+
+gboolean
+binder_data_call_in_use(
+    BinderData* data,
+    int cid)
+    BINDER_INTERNAL;
+
 RadioRequest*
 binder_data_deactivate_data_call_request_new(
     BinderData* data,

@@ -116,13 +116,9 @@ binder_gprs_context_set_active_call(
     BinderGprsContext* self,
     const BinderDataCall* call)
 {
-    if (call) {
-        binder_data_call_free(self->active_call);
-        self->active_call = binder_data_call_dup(call);
-        binder_data_call_grab(self->data, call->cid, self);
-    } else {
-        binder_gprs_context_free_active_call(self);
-    }
+    binder_data_call_free(self->active_call);
+    self->active_call = binder_data_call_dup(call);
+    binder_data_call_grab(self->data, call->cid, self);
 }
 
 static
@@ -460,6 +456,30 @@ binder_gprs_context_call_list_changed(
 
 static
 void
+binder_gprs_context_setup_data_call(
+    BinderGprsContext* self,
+    const BinderDataCall* call,
+    guint ctx_cid)
+{
+    struct ofono_gprs_context* gc = self->gc;
+
+    GASSERT(!self->calls_changed_id);
+    binder_data_remove_handler(self->data, self->calls_changed_id);
+    self->calls_changed_id = binder_data_add_property_handler(self->data,
+        BINDER_DATA_PROPERTY_CALLS, binder_gprs_context_call_list_changed,
+        self);
+
+    self->active_ctx_cid = ctx_cid;
+    binder_gprs_context_set_active_call(self, call);
+    ofono_gprs_context_set_interface(gc, call->ifname);
+    binder_gprs_context_set_address(gc, call);
+    binder_gprs_context_set_gateway(gc, call);
+    binder_gprs_context_set_dns_servers(gc, call);
+    binder_gprs_context_set_proxy_cscf(gc, call);
+}
+
+static
+void
 binder_gprs_context_activate_primary_cb(
     BinderData* data,
     RADIO_ERROR radio_error,
@@ -467,7 +487,6 @@ binder_gprs_context_activate_primary_cb(
     void* user_data)
 {
     BinderGprsContext* self = user_data;
-    struct ofono_gprs_context* gc = self->gc;
     struct ofono_error error;
     ofono_gprs_context_cb_t cb;
     gpointer cb_data;
@@ -487,20 +506,7 @@ binder_gprs_context_activate_primary_cb(
         ofono_error("GPRS context: No interface");
     } else {
         ofono_info("setting up data call");
-
-        GASSERT(!self->calls_changed_id);
-        binder_data_remove_handler(self->data, self->calls_changed_id);
-        self->calls_changed_id = binder_data_add_property_handler(self->data,
-            BINDER_DATA_PROPERTY_CALLS, binder_gprs_context_call_list_changed,
-            self);
-
-        self->active_ctx_cid = self->activate.cid;
-        binder_gprs_context_set_active_call(self, call);
-        ofono_gprs_context_set_interface(gc, call->ifname);
-        binder_gprs_context_set_address(gc, call);
-        binder_gprs_context_set_gateway(gc, call);
-        binder_gprs_context_set_dns_servers(gc, call);
-        binder_gprs_context_set_proxy_cscf(gc, call);
+        binder_gprs_context_setup_data_call(self, call, self->activate.cid);
         binder_error_init_ok(&error);
     }
 
@@ -526,6 +532,8 @@ binder_gprs_context_activate_primary(
     struct ofono_watch* watch = self->watch;
     struct ofono_netreg* netreg = watch->netreg;
     const enum ofono_netreg_status rs = ofono_netreg_get_status(netreg);
+    const BinderDataCall* call;
+    struct ofono_error error;
 
     /* Let's make sure that we aren't connecting when roaming not allowed */
     if (rs == OFONO_NETREG_STATUS_ROAMING) {
@@ -534,7 +542,6 @@ binder_gprs_context_activate_primary(
         if (!ofono_gprs_get_roaming_allowed(gprs) &&
             binder_netreg_check_if_really_roaming(netreg, rs) ==
             OFONO_NETREG_STATUS_ROAMING) {
-            struct ofono_error error;
 
             ofono_info("Can't activate context %u (roaming)", ctx->cid);
             cb(binder_error_failure(&error), data);
@@ -542,16 +549,24 @@ binder_gprs_context_activate_primary(
         }
     }
 
-    ofono_info("Activating context: %u", ctx->cid);
-    GASSERT(!self->activate.req);
+    call = binder_data_call_find_apn(self->data, ctx->apn);
     GASSERT(ctx->cid != CTX_ID_NONE);
+    if (call) {
+        ofono_info("Activated context: %u => %d '%s'", ctx->cid, call->cid,
+            ctx->apn);
+        binder_gprs_context_setup_data_call(self, call, ctx->cid);
+        cb(binder_error_ok(&error), data);
+    } else {
+        ofono_info("Activating context: %u", ctx->cid);
+        GASSERT(!self->activate.req);
 
-    self->activate.cb = cb;
-    self->activate.data = data;
-    self->activate.cid = ctx->cid;
-    self->activate.req = binder_data_call_setup(self->data, ctx,
-        ofono_gprs_context_get_assigned_type(gc),
-        binder_gprs_context_activate_primary_cb, self);
+        self->activate.cb = cb;
+        self->activate.data = data;
+        self->activate.cid = ctx->cid;
+        self->activate.req = binder_data_call_setup(self->data, ctx,
+            ofono_gprs_context_get_assigned_type(gc),
+            binder_gprs_context_activate_primary_cb, self);
+    }
 }
 
 static
@@ -603,19 +618,29 @@ binder_gprs_context_deactivate_primary(
     void* data)
 {
     BinderGprsContext* self = binder_gprs_context_get_data(gc);
+    struct ofono_error err;
 
-    GASSERT(self->active_ctx_cid == id);
     ofono_info("Deactivating context: %u", id);
 
+    GASSERT(self->active_ctx_cid == id);
     if (self->active_call && self->active_ctx_cid == id) {
-        self->deactivate.cb = cb;
-        self->deactivate.data = data;
-        self->deactivate.req = binder_data_call_deactivate(self->data,
-            self->active_call->cid, binder_gprs_context_deactivate_primary_cb,
-            self);
-    } else if (cb) {
-        struct ofono_error err;
+        const int cid = self->active_call->cid;
 
+        /* Release and see if there're any refs left */
+        binder_data_call_release(self->data, cid, self);
+        if (binder_data_call_in_use(self->data, cid)) {
+            ofono_info("Keeping data call %u", cid);
+            binder_gprs_context_free_active_call(self);
+            if (cb) {
+                cb(binder_error_ok(&err), data);
+            }
+        } else {
+            self->deactivate.cb = cb;
+            self->deactivate.data = data;
+            self->deactivate.req = binder_data_call_deactivate(self->data, cid,
+                binder_gprs_context_deactivate_primary_cb, self);
+        }
+    } else if (cb) {
         cb(binder_error_ok(&err), data);
     }
 }
@@ -674,8 +699,12 @@ binder_gprs_context_remove(
         /* Let it complete but we won't be around to be notified. */
         binder_data_request_detach(self->deactivate.req);
     } else if (self->active_call) {
-        binder_data_call_deactivate(self->data, self->active_call->cid,
-            NULL, NULL);
+        const int cid = self->active_call->cid;
+
+        binder_data_call_release(self->data, cid, self);
+        if (!binder_data_call_in_use(self->data, cid)) {
+            binder_data_call_deactivate(self->data, cid, NULL, NULL);
+        }
     }
 
     binder_data_remove_handler(self->data, self->calls_changed_id);
