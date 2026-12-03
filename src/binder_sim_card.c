@@ -201,6 +201,11 @@ binder_sim_card_status_free(
 }
 
 static
+int
+binder_sim_card_select_app(
+    const BinderSimCardStatus* status);
+
+static
 void
 binder_sim_card_tx_start(
     BinderSimCardObject* self)
@@ -233,6 +238,13 @@ binder_sim_card_tx_check(
                 status->gsm_umts_index >= 0 &&
                 status->gsm_umts_index < status->num_apps) {
                 DBG("status tx for slot %u finished", card->slot);
+                radio_request_group_unblock(self->g);
+            } else if (!self->status_req && !self->sub_req &&
+                !self->sub_start_timer &&
+                binder_sim_card_select_app(status) < 0) {
+                /* No app to wait for, e.g. a blank eUICC */
+                DBG("status tx for slot %u finished, no apps",
+                    card->slot);
                 radio_request_group_unblock(self->g);
             }
         } else {
@@ -358,6 +370,8 @@ binder_sim_card_update_app(
             app_index = binder_sim_card_select_app(status);
             if (app_index >= 0 && !self->sub_start_timer) {
                 binder_sim_card_subscribe(self, app_index);
+            } else if (app_index < 0) {
+                binder_sim_card_tx_check(self);
             }
         }
     } else {
@@ -440,12 +454,17 @@ binder_sim_card_update_status(
     }
 }
 
+/* apps points to RadioAppStatus_1_5 if apps_1_5, RadioAppStatus otherwise */
 static
 BinderSimCardStatus*
-binder_sim_card_status_new(
-    const RadioCardStatus* radio_status)
+binder_sim_card_status_new_with_apps(
+    const RadioCardStatus* radio_status,
+    const void* apps,
+    guint num_apps,
+    gboolean apps_1_5)
 {
-    const guint num_apps = radio_status->apps.count;
+    const gsize app_size = apps_1_5 ? sizeof(RadioAppStatus_1_5) :
+        sizeof(RadioAppStatus);
     BinderSimCardStatus* status = g_malloc0(sizeof(BinderSimCardStatus) +
         num_apps * sizeof(BinderSimCardApp));
 
@@ -461,17 +480,19 @@ binder_sim_card_status_new(
     status->ims_index = radio_status->imsSubscriptionAppIndex;
 
     if ((status->num_apps = num_apps) > 0) {
-        const RadioAppStatus* radio_apps = radio_status->apps.data.ptr;
         guint i;
 
         status->apps = (BinderSimCardApp*)(status + 1);
         for (i = 0; i < num_apps; i++) {
-            const RadioAppStatus* radio_app = radio_apps + i;
+            const void* entry = (const guint8*)apps + i * app_size;
+            const RadioAppStatus* radio_app = entry;
             BinderSimCardApp* app = status->apps + i;
 
             app->app_type = radio_app->appType;
             app->app_state = radio_app->appState;
-            app->perso_substate = radio_app->persoSubstate;
+            app->perso_substate = apps_1_5 ?
+                ((const RadioAppStatus_1_5*)entry)->persoSubstate :
+                radio_app->persoSubstate;
             app->pin_replaced = radio_app->pinReplaced;
             app->pin1_state = radio_app->pin1;
             app->pin2_state = radio_app->pin2;
@@ -487,6 +508,31 @@ binder_sim_card_status_new(
     }
 
     return status;
+}
+
+static
+BinderSimCardStatus*
+binder_sim_card_status_new(
+    const RadioCardStatus* radio_status)
+{
+    return binder_sim_card_status_new_with_apps(radio_status,
+        radio_status->apps.data.ptr, radio_status->apps.count, FALSE);
+}
+
+/* Some RILs fill only the 1.5 list, some only the 1.0 one */
+static
+BinderSimCardStatus*
+binder_sim_card_status_new_1_5(
+    const RadioCardStatus_1_5* status_1_5)
+{
+    const RadioCardStatus* base = &status_1_5->base.base;
+
+    if (status_1_5->applications.count) {
+        return binder_sim_card_status_new_with_apps(base,
+            status_1_5->applications.data.ptr,
+            status_1_5->applications.count, TRUE);
+    }
+    return binder_sim_card_status_new(base);
 }
 
 static
@@ -644,7 +690,7 @@ binder_sim_card_api_read_icc_card_status_hidl(
                     RadioCardStatus_1_5);
 
             if (status_1_5) {
-                return binder_sim_card_status_new(&status_1_5->base.base);
+                return binder_sim_card_status_new_1_5(status_1_5);
             }
         }
         break;
