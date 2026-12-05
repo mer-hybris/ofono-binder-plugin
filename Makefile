@@ -50,6 +50,8 @@ SRC = \
   binder_devmon_combine.c \
   binder_devmon_ds.c \
   binder_devmon_if.c \
+  binder_display.c \
+  binder_display_mce.c \
   binder_gprs.c \
   binder_gprs_context.c \
   binder_ims.c \

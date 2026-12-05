@@ -15,12 +15,12 @@
  */
 
 #include "binder_devmon.h"
+#include "binder_display.h"
 #include "binder_log.h"
 #include "binder_util.h"
 
 #include <mce_battery.h>
 #include <mce_charger.h>
-#include <mce_display.h>
 
 #include <radio_client.h>
 #include <radio_request.h>
@@ -43,8 +43,7 @@ enum binder_devmon_if_charger_event {
 };
 
 enum binder_devmon_if_display_event {
-    DISPLAY_EVENT_VALID,
-    DISPLAY_EVENT_STATE,
+    DISPLAY_EVENT_ON,
     DISPLAY_EVENT_COUNT
 };
 
@@ -59,7 +58,7 @@ typedef struct binder_devmon_if {
     BinderDevmon pub;
     MceBattery* battery;
     MceCharger* charger;
-    MceDisplay* display;
+    BinderDisplay* display;
     int cell_info_interval_short_ms;
     int cell_info_interval_long_ms;
 } DevMon;
@@ -70,7 +69,7 @@ typedef struct binder_devmon_if_io {
     const DevMonApi* api;
     MceBattery* battery;
     MceCharger* charger;
-    MceDisplay* display;
+    BinderDisplay* display;
     RadioClient* network_client;
     RadioRequest* req;
     gboolean display_on;
@@ -132,9 +131,6 @@ static inline gboolean binder_devmon_if_battery_ok(MceBattery* battery)
 
 static inline gboolean binder_devmon_if_charging(MceCharger* charger)
     { return charger->valid && charger->state == MCE_CHARGER_ON; }
-
-static gboolean binder_devmon_if_display_on(MceDisplay* display)
-    { return display->valid && display->state != MCE_DISPLAY_STATE_OFF; }
 
 static
 void
@@ -233,11 +229,12 @@ void binder_devmon_if_io_charger_cb(
 static
 void
 binder_devmon_if_io_display_cb(
-    MceDisplay* display,
+    BinderDisplay* display,
+    BINDER_DISPLAY_PROPERTY property,
     void* user_data)
 {
     DevMonIo* self = user_data;
-    const gboolean display_on = binder_devmon_if_display_on(display);
+    const gboolean display_on = display->on;
 
     if (self->display_on != display_on) {
         self->display_on = display_on;
@@ -259,8 +256,8 @@ binder_devmon_if_io_free(
     mce_charger_remove_all_handlers(self->charger, self->charger_event_id);
     mce_charger_unref(self->charger);
 
-    mce_display_remove_all_handlers(self->display, self->display_event_id);
-    mce_display_unref(self->display);
+    binder_display_remove_all_handlers(self->display, self->display_event_id);
+    binder_display_unref(self->display);
 
     radio_request_drop(self->req);
     radio_client_unref(self->network_client);
@@ -310,14 +307,12 @@ binder_devmon_if_start_io(
         mce_charger_add_state_changed_handler(self->charger,
             binder_devmon_if_io_charger_cb, self);
 
-    self->display = mce_display_ref(impl->display);
-    self->display_on = binder_devmon_if_display_on(self->display);
-    self->display_event_id[DISPLAY_EVENT_VALID] =
-        mce_display_add_valid_changed_handler(self->display,
-            binder_devmon_if_io_display_cb, self);
-    self->display_event_id[DISPLAY_EVENT_STATE] =
-        mce_display_add_state_changed_handler(self->display,
-            binder_devmon_if_io_display_cb, self);
+    self->display = binder_display_ref(impl->display);
+    self->display_on = self->display->on;
+    self->display_event_id[DISPLAY_EVENT_ON] =
+        binder_display_add_property_handler(self->display,
+            BINDER_DISPLAY_PROPERTY_ON, binder_devmon_if_io_display_cb,
+            self);
 
     self->cell_info_interval_short_ms = impl->cell_info_interval_short_ms;
     self->cell_info_interval_long_ms = impl->cell_info_interval_long_ms;
@@ -336,7 +331,7 @@ binder_devmon_if_free(
 
     mce_battery_unref(self->battery);
     mce_charger_unref(self->charger);
-    mce_display_unref(self->display);
+    binder_display_unref(self->display);
     g_free(self);
 }
 
@@ -354,7 +349,7 @@ binder_devmon_if_new(
     self->pub.start_io = binder_devmon_if_start_io;
     self->battery = mce_battery_new();
     self->charger = mce_charger_new();
-    self->display = mce_display_new();
+    self->display = binder_display_new();
     self->cell_info_interval_short_ms = config->cell_info_interval_short_ms;
     self->cell_info_interval_long_ms = config->cell_info_interval_long_ms;
     return &self->pub;

@@ -15,13 +15,13 @@
  */
 
 #include "binder_devmon.h"
+#include "binder_display.h"
 #include "binder_connman.h"
 #include "binder_log.h"
 #include "binder_util.h"
 
 #include <mce_battery.h>
 #include <mce_charger.h>
-#include <mce_display.h>
 
 #include <radio_client.h>
 #include <radio_request.h>
@@ -44,8 +44,7 @@ enum binder_devmon_ds_charger_event {
 };
 
 enum binder_devmon_ds_display_event {
-    DISPLAY_EVENT_VALID,
-    DISPLAY_EVENT_STATE,
+    DISPLAY_EVENT_ON,
     DISPLAY_EVENT_COUNT
 };
 
@@ -65,7 +64,7 @@ typedef struct binder_devmon_ds {
     BinderConnman* connman;
     MceBattery* battery;
     MceCharger* charger;
-    MceDisplay* display;
+    BinderDisplay* display;
     int cell_info_interval_short_ms;
     int cell_info_interval_long_ms;
 } DevMon;
@@ -77,7 +76,7 @@ typedef struct binder_devmon_ds_io {
     const DevMonApi* api;
     MceBattery* battery;
     MceCharger* charger;
-    MceDisplay* display;
+    BinderDisplay* display;
     RadioClient* modem_client;
     RadioRequest* low_data_req;
     RadioRequest* charging_req;
@@ -121,9 +120,6 @@ static inline gboolean binder_devmon_ds_battery_ok(MceBattery* battery)
 
 static inline gboolean binder_devmon_ds_charging(MceCharger* charger)
     { return charger->valid && charger->state == MCE_CHARGER_ON; }
-
-static inline gboolean binder_devmon_ds_display_on(MceDisplay* display)
-    { return display->valid && display->state != MCE_DISPLAY_STATE_OFF; }
 
 static
 void
@@ -233,7 +229,7 @@ binder_devmon_ds_io_update_low_data(
     const gboolean low_data =
         !binder_devmon_ds_tethering_on(self->connman) &&
         !binder_devmon_ds_charging(self->charger) &&
-        !binder_devmon_ds_display_on(self->display);
+        !self->display->on;
 
     if (self->low_data != low_data) {
         self->low_data = low_data;
@@ -253,7 +249,7 @@ binder_devmon_ds_io_set_cell_info_update_interval(
     DevMonIo* self)
 {
     ofono_slot_set_cell_info_update_interval(self->slot, self,
-        (binder_devmon_ds_display_on(self->display) &&
+        (self->display->on &&
             (binder_devmon_ds_charging(self->charger) ||
                 binder_devmon_ds_battery_ok(self->battery))) ?
                     self->cell_info_interval_short_ms :
@@ -282,7 +278,8 @@ binder_devmon_ds_io_battery_cb(
 static
 void
 binder_devmon_ds_io_display_cb(
-    MceDisplay* display,
+    BinderDisplay* display,
+    BINDER_DISPLAY_PROPERTY property,
     void* user_data)
 {
     DevMonIo* self = user_data;
@@ -320,8 +317,8 @@ binder_devmon_ds_io_free(
     mce_charger_remove_all_handlers(self->charger, self->charger_event_id);
     mce_charger_unref(self->charger);
 
-    mce_display_remove_all_handlers(self->display, self->display_event_id);
-    mce_display_unref(self->display);
+    binder_display_remove_all_handlers(self->display, self->display_event_id);
+    binder_display_unref(self->display);
 
     radio_request_drop(self->low_data_req);
     radio_request_drop(self->charging_req);
@@ -377,13 +374,11 @@ binder_devmon_ds_start_io(
         mce_charger_add_state_changed_handler(self->charger,
             binder_devmon_ds_io_charger_cb, self);
 
-    self->display = mce_display_ref(ds->display);
-    self->display_event_id[DISPLAY_EVENT_VALID] =
-        mce_display_add_valid_changed_handler(self->display,
-            binder_devmon_ds_io_display_cb, self);
-    self->display_event_id[DISPLAY_EVENT_STATE] =
-        mce_display_add_state_changed_handler(self->display,
-            binder_devmon_ds_io_display_cb, self);
+    self->display = binder_display_ref(ds->display);
+    self->display_event_id[DISPLAY_EVENT_ON] =
+        binder_display_add_property_handler(self->display,
+            BINDER_DISPLAY_PROPERTY_ON, binder_devmon_ds_io_display_cb,
+            self);
 
     self->cell_info_interval_short_ms = ds->cell_info_interval_short_ms;
     self->cell_info_interval_long_ms = ds->cell_info_interval_long_ms;
@@ -404,7 +399,7 @@ binder_devmon_ds_free(
     binder_connman_unref(self->connman);
     mce_battery_unref(self->battery);
     mce_charger_unref(self->charger);
-    mce_display_unref(self->display);
+    binder_display_unref(self->display);
     g_free(self);
 }
 
@@ -423,7 +418,7 @@ binder_devmon_ds_new(
     self->connman = binder_connman_new();
     self->battery = mce_battery_new();
     self->charger = mce_charger_new();
-    self->display = mce_display_new();
+    self->display = binder_display_new();
     self->cell_info_interval_short_ms = config->cell_info_interval_short_ms;
     self->cell_info_interval_long_ms = config->cell_info_interval_long_ms;
     return &self->pub;
