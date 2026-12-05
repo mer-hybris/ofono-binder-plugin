@@ -73,7 +73,7 @@ typedef struct binder_devmon_if_io {
     MceDisplay* display;
     RadioClient* network_client;
     RadioRequest* req;
-    gboolean display_on;
+    gboolean display_off;
     gboolean ind_filter_supported;
     gulong battery_event_id[BATTERY_EVENT_COUNT];
     gulong charger_event_id[CHARGER_EVENT_COUNT];
@@ -133,8 +133,8 @@ static inline gboolean binder_devmon_if_battery_ok(MceBattery* battery)
 static inline gboolean binder_devmon_if_charging(MceCharger* charger)
     { return charger->valid && charger->state == MCE_CHARGER_ON; }
 
-static gboolean binder_devmon_if_display_on(MceDisplay* display)
-    { return display->valid && display->state != MCE_DISPLAY_STATE_OFF; }
+static gboolean binder_devmon_if_display_off(MceDisplay* display)
+    { return display->valid && display->state == MCE_DISPLAY_STATE_OFF; }
 
 static
 void
@@ -172,8 +172,8 @@ binder_devmon_if_io_set_indication_filter(
     if (self->ind_filter_supported) {
         GBinderWriter args;
         const DevMonApi* api = self->api;
-        const RADIO_IND_FILTER filter = self->display_on ?
-            api->ind_filter_all : api->ind_filter_off;
+        const RADIO_IND_FILTER filter = self->display_off ?
+            api->ind_filter_off : api->ind_filter_all;
         RadioRequest* req = radio_request_new(self->network_client,
             api->set_indication_filter_req, &args,
             binder_devmon_if_io_indication_filter_sent, NULL, self);
@@ -207,7 +207,7 @@ binder_devmon_if_io_set_cell_info_update_interval(
     DevMonIo* self)
 {
     ofono_slot_set_cell_info_update_interval(self->slot, self,
-        (self->display_on && (binder_devmon_if_charging(self->charger) ||
+        (!self->display_off && (binder_devmon_if_charging(self->charger) ||
             binder_devmon_if_battery_ok(self->battery))) ?
                 self->cell_info_interval_short_ms :
                 self->cell_info_interval_long_ms);
@@ -237,10 +237,10 @@ binder_devmon_if_io_display_cb(
     void* user_data)
 {
     DevMonIo* self = user_data;
-    const gboolean display_on = binder_devmon_if_display_on(display);
+    const gboolean display_off = binder_devmon_if_display_off(display);
 
-    if (self->display_on != display_on) {
-        self->display_on = display_on;
+    if (self->display_off != display_off) {
+        self->display_off = display_off;
         binder_devmon_if_io_set_indication_filter(self);
         binder_devmon_if_io_set_cell_info_update_interval(self);
     }
@@ -311,7 +311,7 @@ binder_devmon_if_start_io(
             binder_devmon_if_io_charger_cb, self);
 
     self->display = mce_display_ref(impl->display);
-    self->display_on = binder_devmon_if_display_on(self->display);
+    self->display_off = binder_devmon_if_display_off(self->display);
     self->display_event_id[DISPLAY_EVENT_VALID] =
         mce_display_add_valid_changed_handler(self->display,
             binder_devmon_if_io_display_cb, self);

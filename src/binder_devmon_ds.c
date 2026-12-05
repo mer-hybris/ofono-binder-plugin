@@ -122,8 +122,8 @@ static inline gboolean binder_devmon_ds_battery_ok(MceBattery* battery)
 static inline gboolean binder_devmon_ds_charging(MceCharger* charger)
     { return charger->valid && charger->state == MCE_CHARGER_ON; }
 
-static inline gboolean binder_devmon_ds_display_on(MceDisplay* display)
-    { return display->valid && display->state != MCE_DISPLAY_STATE_OFF; }
+static inline gboolean binder_devmon_ds_display_off(MceDisplay* display)
+    { return display->valid && display->state == MCE_DISPLAY_STATE_OFF; }
 
 static
 void
@@ -233,7 +233,7 @@ binder_devmon_ds_io_update_low_data(
     const gboolean low_data =
         !binder_devmon_ds_tethering_on(self->connman) &&
         !binder_devmon_ds_charging(self->charger) &&
-        !binder_devmon_ds_display_on(self->display);
+        binder_devmon_ds_display_off(self->display);
 
     if (self->low_data != low_data) {
         self->low_data = low_data;
@@ -253,7 +253,7 @@ binder_devmon_ds_io_set_cell_info_update_interval(
     DevMonIo* self)
 {
     ofono_slot_set_cell_info_update_interval(self->slot, self,
-        (binder_devmon_ds_display_on(self->display) &&
+        (!binder_devmon_ds_display_off(self->display) &&
             (binder_devmon_ds_charging(self->charger) ||
                 binder_devmon_ds_battery_ok(self->battery))) ?
                     self->cell_info_interval_short_ms :
