@@ -12,6 +12,7 @@ unit_ext_slot \
 unit_oplist \
 unit_radio_caps \
 unit_sim_settings \
+unit_system \
 unit_util"
 
 function err() {
@@ -23,14 +24,23 @@ function err() {
 which lcov >> /dev/null || err "Please install lcov"
 which dirname >> /dev/null || err "Please install dirname"
 
+LCOV_OPT="--exclude /usr/include/"
+ERRORS="unused"
+
 # LCOV 1.10 has branch coverage disabled per default
 # Previous versions didn't have the --rc option
 if  [ ! -z "$(lcov --help | grep ' --rc ')" ] ; then
-    LCOV_OPT="--rc lcov_branch_coverage=1"
+    LCOV_OPT="$LCOV_OPT --rc branch_coverage=1"
     GENHTML_OPT="--branch-coverage"
 fi
 
-LCOV="lcov $LCOV_OPT"
+# If specific tests are provided on the command line, only run those
+if [ $# -gt 0 ] ; then
+    TESTS="$@"
+    ERRORS="$ERRORS,empty"
+fi
+
+LCOV="lcov $LCOV_OPT --ignore-errors $ERRORS"
 
 pushd `dirname $0` > /dev/null
 COV_DIR="$PWD"
