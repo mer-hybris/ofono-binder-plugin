@@ -29,6 +29,8 @@ static struct test_writer_log {
     GString* calls;        /* What was appended, in order */
     GSList* allocs;        /* gbinder_writer_malloc() memory */
     GSList* buffers;       /* Contents of each buffer object, in order */
+    GSList* structs;       /* Contents of each appended struct, in order */
+    GString* bools;        /* The value of each appended bool, 0 or 1 */
 } test;
 
 /*==========================================================================*
@@ -101,6 +103,39 @@ gbinder_writer_append_bool(
     gboolean value)
 {
     test_call("bool");
+    g_string_append_c(test.bools, value ? '1' : '0');
+}
+
+void
+gbinder_writer_append_string16(
+    GBinderWriter* writer,
+    const char* utf8)
+{
+    test_call("s16(%s)", utf8 ? utf8 : "null");
+}
+
+void
+gbinder_writer_start_parcelable(
+    GBinderWriter* writer,
+    GBinderWriter* parcelable)
+{
+    test_call("{");
+}
+
+void
+gbinder_writer_finish_parcelable(
+    GBinderWriter* parcelable)
+{
+    test_call("}");
+}
+
+void
+gbinder_writer_append_parcelable(
+    GBinderWriter* writer,
+    const void* buf,
+    gsize len)
+{
+    test_call(buf ? "parcelable" : "nullp");
 }
 
 void
@@ -120,6 +155,8 @@ gbinder_writer_append_struct(
     const GBinderParent* parent)
 {
     test_call("struct(%u)", (guint) type->size);
+    test.structs = g_slist_append(test.structs,
+        g_bytes_new(ptr, type->size));
 }
 
 guint
@@ -262,6 +299,7 @@ test_start(
 {
     memset(&test, 0, sizeof(test));
     test.calls = g_string_new(NULL);
+    test.bools = g_string_new(NULL);
 }
 
 static
@@ -270,8 +308,10 @@ test_finish(
     void)
 {
     g_string_free(test.calls, TRUE);
+    g_string_free(test.bools, TRUE);
     g_slist_free_full(test.allocs, g_free);
     g_slist_free_full(test.buffers, (GDestroyNotify) g_bytes_unref);
+    g_slist_free_full(test.structs, (GDestroyNotify) g_bytes_unref);
 }
 
 static
@@ -323,7 +363,10 @@ test_setup_data_call_1_5(
     test_finish();
 }
 
-/* Each 1.6 safe_union is a buffer object of its own, all zero (noinit) */
+/*
+ * The slice info is a noinit buffer object; the traffic descriptor names
+ * the APN as its DNN, as Android's DataConnection does
+ */
 static
 void
 test_setup_data_call_1_6(
@@ -332,9 +375,46 @@ test_setup_data_call_1_6(
     BinderDataRequestSetup setup;
     BinderDataProfileConfig config;
     GBinderWriter writer;
+    const BinderDataOptionalTrafficDescriptor* td;
+    GBytes* bytes;
 
     test_start();
     test_setup_init(&setup, &config);
+    memset(&writer, 0, sizeof(writer));
+    binder_data_api_write_setup_data_call_args_hidl_1_6(&writer, &setup,
+        &config, RADIO_TECH_LTE);
+    g_assert_cmpstr(test.calls->str, == ,
+        "i32 struct(112) bool i32 strvec strvec i32 buf(24) struct(56) bool");
+    g_assert_cmpuint(g_slist_length(test.buffers), == , 1);
+    g_assert(test_all_zero(test.buffers->data));
+
+    /* The profile, then the traffic descriptor */
+    g_assert_cmpuint(g_slist_length(test.structs), == , 2);
+    bytes = test.structs->next->data;
+    g_assert_cmpuint(g_bytes_get_size(bytes), == , sizeof(*td));
+    td = g_bytes_get_data(bytes, NULL);
+    g_assert_cmpuint(td->discriminator, == , 1);
+    g_assert_cmpuint(td->dnn_discriminator, == , 1);
+    g_assert_cmpuint(td->dnn.len, == , strlen("internet"));
+    g_assert_cmpstr(td->dnn.data.str, == , "internet");
+    g_assert_cmpuint(td->os_app_id_discriminator, == , 0);
+    g_assert_cmpuint(td->os_app_id.count, == , 0);
+    test_finish();
+}
+
+/* With no APN there is no DNN, and the traffic descriptor stays noinit */
+static
+void
+test_setup_data_call_1_6_no_apn(
+    void)
+{
+    BinderDataRequestSetup setup;
+    BinderDataProfileConfig config;
+    GBinderWriter writer;
+
+    test_start();
+    test_setup_init(&setup, &config);
+    setup.apn = "";
     memset(&writer, 0, sizeof(writer));
     binder_data_api_write_setup_data_call_args_hidl_1_6(&writer, &setup,
         &config, RADIO_TECH_LTE);
@@ -346,6 +426,56 @@ test_setup_data_call_1_6(
     test_finish();
 }
 
+/*
+ * The AIDL DataProfileInfo's traffic descriptor names the APN as its DNN,
+ * and the match-all rule is allowed, for the IMS APN as for any other
+ */
+static
+void
+test_setup_data_call_aidl(
+    void)
+{
+    BinderDataRequestSetup setup;
+    BinderDataProfileConfig config;
+    GBinderWriter writer;
+
+    test_start();
+    test_setup_init(&setup, &config);
+    setup.apn = "ims";
+    setup.profile_id = RADIO_DATA_PROFILE_IMS;
+    memset(&writer, 0, sizeof(writer));
+    binder_data_api_write_setup_data_call_args_aidl(&writer, &setup,
+        &config, RADIO_TECH_LTE);
+    g_assert_cmpstr(test.calls->str, == , "i32 { i32 s16(ims) i32 i32 i32 "
+        "s16(null) s16(null) i32 i32 i32 i32 bool i32 i32 i32 i32 "
+        "bool bool bool { s16(ims) nullp } } "
+        "bool i32 i32 i32 i32 nullp bool");
+    /* enabled, preferred, persistent, alwaysOn, roamingAllowed, matchAll */
+    g_assert_cmpstr(test.bools->str, == , "100011");
+    test_finish();
+}
+
+/* With no APN the DNN is null; the match-all rule is still allowed */
+static
+void
+test_setup_data_call_aidl_no_apn(
+    void)
+{
+    BinderDataRequestSetup setup;
+    BinderDataProfileConfig config;
+    GBinderWriter writer;
+
+    test_start();
+    test_setup_init(&setup, &config);
+    setup.apn = "";
+    memset(&writer, 0, sizeof(writer));
+    binder_data_api_write_setup_data_call_args_aidl(&writer, &setup,
+        &config, RADIO_TECH_LTE);
+    g_assert(strstr(test.calls->str, "{ s16(null) nullp }"));
+    g_assert_cmpstr(test.bools->str, == , "100011");
+    test_finish();
+}
+
 int main(int argc, char* argv[])
 {
     g_test_init(&argc, &argv, NULL);
@@ -354,6 +484,11 @@ int main(int argc, char* argv[])
     gutil_log_timestamp = FALSE;
     g_test_add_func(TEST_("setup_data_call_1_5"), test_setup_data_call_1_5);
     g_test_add_func(TEST_("setup_data_call_1_6"), test_setup_data_call_1_6);
+    g_test_add_func(TEST_("setup_data_call_1_6_no_apn"),
+        test_setup_data_call_1_6_no_apn);
+    g_test_add_func(TEST_("setup_data_call_aidl"), test_setup_data_call_aidl);
+    g_test_add_func(TEST_("setup_data_call_aidl_no_apn"),
+        test_setup_data_call_aidl_no_apn);
     return g_test_run();
 }
 
