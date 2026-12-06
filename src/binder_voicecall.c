@@ -2145,11 +2145,11 @@ binder_voicecall_probe(
     BinderVoiceCall* self = g_new0(BinderVoiceCall, 1);
     const BinderSlotConfig* cfg = &modem->config;
     RadioClient* voice_client = modem->clients.voice_client;
-    RADIO_INTERFACE hidl = radio_client_interface(voice_client);
     const BinderVoiceCallApi* api =
-        radio_client_aidl_interface(voice_client) == RADIO_VOICE_INTERFACE ?
-        (hidl >= RADIO_INTERFACE_1_6) ? &binder_voicecall_api_hidl_1_6 :
-        &binder_voicecall_api_aidl : &binder_voicecall_api_hidl;
+        (radio_client_aidl_interface(voice_client) == RADIO_VOICE_INTERFACE) ?
+        &binder_voicecall_api_aidl :
+        (radio_client_interface(voice_client) >= RADIO_INTERFACE_1_6) ?
+        &binder_voicecall_api_hidl_1_6 : &binder_voicecall_api_hidl;
 
     self->log_prefix = binder_dup_prefix(modem->log_prefix);
     DBG_(self, "%s api", api->name);
