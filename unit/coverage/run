@@ -12,6 +12,7 @@ unit_ext_slot \
 unit_oplist \
 unit_radio_caps \
 unit_sim_settings \
+unit_sms \
 unit_util"
 
 function err() {
