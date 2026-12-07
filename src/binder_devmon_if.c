@@ -16,11 +16,8 @@
 
 #include "binder_devmon.h"
 #include "binder_log.h"
+#include "binder_system.h"
 #include "binder_util.h"
-
-#include <mce_battery.h>
-#include <mce_charger.h>
-#include <mce_display.h>
 
 #include <radio_client.h>
 #include <radio_request.h>
@@ -30,22 +27,11 @@
 
 #include <gutil_macros.h>
 
-enum binder_devmon_if_battery_event {
-    BATTERY_EVENT_VALID,
-    BATTERY_EVENT_STATUS,
-    BATTERY_EVENT_COUNT
-};
-
-enum binder_devmon_if_charger_event {
-    CHARGER_EVENT_VALID,
-    CHARGER_EVENT_STATE,
-    CHARGER_EVENT_COUNT
-};
-
-enum binder_devmon_if_display_event {
-    DISPLAY_EVENT_VALID,
-    DISPLAY_EVENT_STATE,
-    DISPLAY_EVENT_COUNT
+enum binder_devmon_if_system_event {
+    SYSTEM_EVENT_BATTERY,
+    SYSTEM_EVENT_CHARGER,
+    SYSTEM_EVENT_DISPLAY,
+    SYSTEM_EVENT_COUNT
 };
 
 typedef struct binder_devmon_if_api {
@@ -57,9 +43,7 @@ typedef struct binder_devmon_if_api {
 
 typedef struct binder_devmon_if {
     BinderDevmon pub;
-    MceBattery* battery;
-    MceCharger* charger;
-    MceDisplay* display;
+    BinderSystem* system;
     int cell_info_interval_short_ms;
     int cell_info_interval_long_ms;
 } DevMon;
@@ -68,16 +52,11 @@ typedef struct binder_devmon_if_io {
     BinderDevmonIo pub;
     struct ofono_slot* slot;
     const DevMonApi* api;
-    MceBattery* battery;
-    MceCharger* charger;
-    MceDisplay* display;
+    BinderSystem* system;
     RadioClient* network_client;
     RadioRequest* req;
-    gboolean display_on;
     gboolean ind_filter_supported;
-    gulong battery_event_id[BATTERY_EVENT_COUNT];
-    gulong charger_event_id[CHARGER_EVENT_COUNT];
-    gulong display_event_id[DISPLAY_EVENT_COUNT];
+    gulong system_event_id[SYSTEM_EVENT_COUNT];
     int cell_info_interval_short_ms;
     int cell_info_interval_long_ms;
 } DevMonIo;
@@ -127,15 +106,6 @@ inline static DevMon* binder_devmon_if_cast(BinderDevmon* pub)
 inline static DevMonIo* binder_devmon_if_io_cast(BinderDevmonIo* pub)
     { return G_CAST(pub, DevMonIo, pub); }
 
-static inline gboolean binder_devmon_if_battery_ok(MceBattery* battery)
-    { return battery->valid && battery->status >= MCE_BATTERY_OK; }
-
-static inline gboolean binder_devmon_if_charging(MceCharger* charger)
-    { return charger->valid && charger->state == MCE_CHARGER_ON; }
-
-static gboolean binder_devmon_if_display_on(MceDisplay* display)
-    { return display->valid && display->state != MCE_DISPLAY_STATE_OFF; }
-
 static
 void
 binder_devmon_if_io_indication_filter_sent(
@@ -172,8 +142,9 @@ binder_devmon_if_io_set_indication_filter(
     if (self->ind_filter_supported) {
         GBinderWriter args;
         const DevMonApi* api = self->api;
-        const RADIO_IND_FILTER filter = self->display_on ?
-            api->ind_filter_all : api->ind_filter_off;
+        const RADIO_IND_FILTER filter =
+            binder_system_display_off(self->system) ?
+            api->ind_filter_off : api->ind_filter_all;
         RadioRequest* req = radio_request_new(self->network_client,
             api->set_indication_filter_req, &args,
             binder_devmon_if_io_indication_filter_sent, NULL, self);
@@ -207,8 +178,9 @@ binder_devmon_if_io_set_cell_info_update_interval(
     DevMonIo* self)
 {
     ofono_slot_set_cell_info_update_interval(self->slot, self,
-        (self->display_on && (binder_devmon_if_charging(self->charger) ||
-            binder_devmon_if_battery_ok(self->battery))) ?
+        (!binder_system_display_off(self->system) &&
+            (binder_system_charging(self->system) ||
+             binder_system_battery_ok(self->system))) ?
                 self->cell_info_interval_short_ms :
                 self->cell_info_interval_long_ms);
 }
@@ -216,7 +188,7 @@ binder_devmon_if_io_set_cell_info_update_interval(
 static
 void
 binder_devmon_if_io_battery_cb(
-    MceBattery* battery,
+    BinderSystem* system,
     void* user_data)
 {
     binder_devmon_if_io_set_cell_info_update_interval((DevMonIo*)user_data);
@@ -224,7 +196,7 @@ binder_devmon_if_io_battery_cb(
 
 static
 void binder_devmon_if_io_charger_cb(
-    MceCharger* charger,
+    BinderSystem* system,
     void* user_data)
 {
     binder_devmon_if_io_set_cell_info_update_interval((DevMonIo*)user_data);
@@ -233,17 +205,13 @@ void binder_devmon_if_io_charger_cb(
 static
 void
 binder_devmon_if_io_display_cb(
-    MceDisplay* display,
+    BinderSystem* system,
     void* user_data)
 {
     DevMonIo* self = user_data;
-    const gboolean display_on = binder_devmon_if_display_on(display);
 
-    if (self->display_on != display_on) {
-        self->display_on = display_on;
-        binder_devmon_if_io_set_indication_filter(self);
-        binder_devmon_if_io_set_cell_info_update_interval(self);
-    }
+    binder_devmon_if_io_set_indication_filter(self);
+    binder_devmon_if_io_set_cell_info_update_interval(self);
 }
 
 static
@@ -253,14 +221,8 @@ binder_devmon_if_io_free(
 {
     DevMonIo* self = binder_devmon_if_io_cast(io);
 
-    mce_battery_remove_all_handlers(self->battery, self->battery_event_id);
-    mce_battery_unref(self->battery);
-
-    mce_charger_remove_all_handlers(self->charger, self->charger_event_id);
-    mce_charger_unref(self->charger);
-
-    mce_display_remove_all_handlers(self->display, self->display_event_id);
-    mce_display_unref(self->display);
+    binder_system_remove_all_handlers(self->system, self->system_event_id);
+    binder_system_unref(self->system);
 
     radio_request_drop(self->req);
     radio_client_unref(self->network_client);
@@ -294,29 +256,15 @@ binder_devmon_if_start_io(
     self->network_client = radio_client_ref(network_client);
     self->api = api;
 
-    self->battery = mce_battery_ref(impl->battery);
-    self->battery_event_id[BATTERY_EVENT_VALID] =
-        mce_battery_add_valid_changed_handler(self->battery,
+    self->system = binder_system_ref(impl->system);
+    self->system_event_id[SYSTEM_EVENT_BATTERY] =
+        binder_system_add_battery_state_handler(self->system,
             binder_devmon_if_io_battery_cb, self);
-    self->battery_event_id[BATTERY_EVENT_STATUS] =
-        mce_battery_add_status_changed_handler(self->battery,
-            binder_devmon_if_io_battery_cb, self);
-
-    self->charger = mce_charger_ref(impl->charger);
-    self->charger_event_id[CHARGER_EVENT_VALID] =
-        mce_charger_add_valid_changed_handler(self->charger,
+    self->system_event_id[SYSTEM_EVENT_CHARGER] =
+        binder_system_add_charger_state_handler(self->system,
             binder_devmon_if_io_charger_cb, self);
-    self->charger_event_id[CHARGER_EVENT_STATE] =
-        mce_charger_add_state_changed_handler(self->charger,
-            binder_devmon_if_io_charger_cb, self);
-
-    self->display = mce_display_ref(impl->display);
-    self->display_on = binder_devmon_if_display_on(self->display);
-    self->display_event_id[DISPLAY_EVENT_VALID] =
-        mce_display_add_valid_changed_handler(self->display,
-            binder_devmon_if_io_display_cb, self);
-    self->display_event_id[DISPLAY_EVENT_STATE] =
-        mce_display_add_state_changed_handler(self->display,
+    self->system_event_id[SYSTEM_EVENT_DISPLAY] =
+        binder_system_add_display_state_handler(self->system,
             binder_devmon_if_io_display_cb, self);
 
     self->cell_info_interval_short_ms = impl->cell_info_interval_short_ms;
@@ -334,9 +282,7 @@ binder_devmon_if_free(
 {
     DevMon* self = binder_devmon_if_cast(devmon);
 
-    mce_battery_unref(self->battery);
-    mce_charger_unref(self->charger);
-    mce_display_unref(self->display);
+    binder_system_unref(self->system);
     g_free(self);
 }
 
@@ -352,9 +298,7 @@ binder_devmon_if_new(
 
     self->pub.free = binder_devmon_if_free;
     self->pub.start_io = binder_devmon_if_start_io;
-    self->battery = mce_battery_new();
-    self->charger = mce_charger_new();
-    self->display = mce_display_new();
+    self->system = binder_system_new();
     self->cell_info_interval_short_ms = config->cell_info_interval_short_ms;
     self->cell_info_interval_long_ms = config->cell_info_interval_long_ms;
     return &self->pub;

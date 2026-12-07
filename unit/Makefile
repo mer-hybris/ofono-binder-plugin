@@ -12,6 +12,7 @@ all:
 	@$(MAKE) -C unit_oplist $*
 	@$(MAKE) -C unit_radio_caps $*
 	@$(MAKE) -C unit_sim_settings $*
+	@$(MAKE) -C unit_system $*
 	@$(MAKE) -C unit_util $*
 
 clean: unitclean
