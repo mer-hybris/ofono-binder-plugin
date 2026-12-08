@@ -56,6 +56,7 @@ enum binder_voicecall_events {
     VOICECALL_EVENT_SUPP_SVC_NOTIFICATION,
     VOICECALL_EVENT_RINGBACK_TONE,
     VOICECALL_EVENT_ECCLIST_CHANGED, /* IRadio 1.4 specific */
+    VOICECALL_EVENT_SRVCC_STATE,
     VOICECALL_EVENT_COUNT
 };
 
@@ -144,6 +145,8 @@ typedef struct binder_voicecall {
     enum binder_voicecall_dial_state dial_state;
     GUtilIntArray* dial_ids;
     GUtilIntArray* local_release_ids;
+    GUtilIntArray* srvcc_ids; /* ext calls that SRVCC moved to IRadio */
+    gboolean srvcc_started;
     GUtilIdleQueue* idleq;
     GUtilRing* dtmf_queue;
     GUtilInts* local_hangup_reasons;
@@ -195,6 +198,14 @@ typedef struct binder_voicecall_info {
 #define DTMF_TONE_DURATION_MS (200)
 #define DTMF_TONE_GAP_MS (100)
 
+/* SrvccState from types.hal and SrvccState.aidl */
+enum binder_srvcc_state {
+    BINDER_SRVCC_HANDOVER_STARTED,
+    BINDER_SRVCC_HANDOVER_COMPLETED,
+    BINDER_SRVCC_HANDOVER_FAILED,
+    BINDER_SRVCC_HANDOVER_CANCELED
+};
+
 #define DBG_(self,fmt,args...) DBG("%s" fmt, (self)->log_prefix, ##args)
 #define REQ_NAME_(self,req) radio_client_req_name((self)->voice_g->client, req)
 
@@ -238,6 +249,7 @@ struct binder_voicecall_api {
     char** (*read_ecclist)(
         BinderVoiceCall* self,
         GBinderReader* reader);
+    RADIO_IND voice_srvcc_state_notify_ind;
 };
 
 static const BinderVoiceCallApi binder_voicecall_api_hidl;
@@ -524,7 +536,8 @@ binder_voicecall_drop_ext_calls(
         GSList* next = l->next;
         BinderVoiceCallInfo* call = l->data;
 
-        if (binder_voicecall_is_ext_call(self, call->oc.id)) {
+        if (binder_voicecall_is_ext_call(self, call->oc.id) &&
+            !gutil_int_array_contains(self->srvcc_ids, (int)call->oc.id)) {
             binder_voicecall_info_free(call);
             list = g_slist_delete_link(list, l);
         }
@@ -1645,6 +1658,109 @@ binder_voicecall_release_specific(
     }
 }
 
+/* SRVCC ids stay until ext no longer lists them */
+static
+void
+binder_voicecall_srvcc_forget_ids(
+    BinderVoiceCall* self)
+{
+    guint i = 0;
+
+    while (i < self->srvcc_ids->count) {
+        const int id = self->srvcc_ids->data[i];
+
+        if (binder_voicecall_is_ext_call(self, id)) {
+            i++;
+        } else {
+            DBG_(self, "ext let go of call %d", id);
+            gutil_int_array_remove_fast(self->srvcc_ids, id);
+        }
+    }
+}
+
+/*
+ * Hands the ext calls over to IRadio: all of them, or (during an SRVCC
+ * that ext was told about first) the ones missing from the new ext list.
+ * Returns TRUE if any was.
+ */
+static
+gboolean
+binder_voicecall_srvcc_move_calls(
+    BinderVoiceCall* self,
+    GSList* ext_list)
+{
+    gboolean moved = FALSE;
+    GSList* l;
+
+    for (l = self->calls; l; l = l->next) {
+        BinderVoiceCallInfo* call = l->data;
+
+        if (call->ext && !(ext_list &&
+            binder_voicecall_list_find_call_link_with_id(ext_list,
+            call->oc.id))) {
+            DBG_(self, "call %u moved to CS", call->oc.id);
+            call->ext = NULL;
+            moved = TRUE;
+            if (!gutil_int_array_contains(self->srvcc_ids, (int)call->oc.id)) {
+                gutil_int_array_append(self->srvcc_ids, (int)call->oc.id);
+            }
+        }
+    }
+    return moved;
+}
+
+static
+void
+binder_voicecall_srvcc_state_event(
+    RadioClient* client,
+    RADIO_IND code,
+    const GBinderReader* args,
+    gpointer user_data)
+{
+    BinderVoiceCall* self = user_data;
+    GBinderReader reader;
+    gint32 state;
+
+    /*
+     * IRadioIndication.hal:
+     * oneway srvccStateNotify(RadioIndicationType type, SrvccState state);
+     *
+     * IRadioVoiceIndication.aidl:
+     * oneway void srvccStateNotify(in RadioIndicationType type,
+     *     in SrvccState state);
+     *
+     * SrvccState: HANDOVER_STARTED, HANDOVER_COMPLETED,
+     * HANDOVER_FAILED, HANDOVER_CANCELED
+     */
+    gbinder_reader_copy(&reader, args);
+    if (!gbinder_reader_read_int32(&reader, &state)) {
+        DBG_(self, "failed to parse SRVCC state");
+        return;
+    }
+
+    DBG_(self, "SRVCC state %d", state);
+    switch (state) {
+    case BINDER_SRVCC_HANDOVER_STARTED:
+        self->srvcc_started = TRUE;
+        break;
+    case BINDER_SRVCC_HANDOVER_COMPLETED:
+        /*
+         * The IMS calls are circuit switched calls now, under the same
+         * ids. They are IRadio's from here on, whatever ext still says,
+         * and the core keeps them as they are.
+         */
+        self->srvcc_started = FALSE;
+        binder_voicecall_srvcc_move_calls(self, NULL);
+        binder_voicecall_srvcc_forget_ids(self);
+        binder_voicecall_clcc_poll(self);
+        break;
+    default:
+        /* Failed or cancelled, the IMS calls stay */
+        self->srvcc_started = FALSE;
+        break;
+    }
+}
+
 static
 void
 binder_voicecall_call_state_changed_event(
@@ -2417,11 +2533,22 @@ binder_voicecall_ext_calls_changed(
         const BinderExtCallInfo* call = *ptr++;
 
         /* We don't report multiparty calls to the core */
-        if (!(call->flags & BINDER_EXT_CALL_FLAG_MPTY)) {
+        if (!(call->flags & BINDER_EXT_CALL_FLAG_MPTY) &&
+            !gutil_int_array_contains(self->srvcc_ids, (int)call->call_id)) {
             list = g_slist_insert_sorted(list,
                 binder_voicecall_info_ext_new(call, ext),
                 binder_voicecall_info_compare);
         }
+    }
+    binder_voicecall_srvcc_forget_ids(self);
+
+    /*
+     * During an SRVCC, the calls that ext lets go of have moved to
+     * IRadio, even if IRadio hasn't said that it's done yet
+     */
+    if (self->srvcc_started &&
+        binder_voicecall_srvcc_move_calls(self, list)) {
+        binder_voicecall_clcc_poll(self);
     }
 
     /* Merge the IRadio calls back into the list */
@@ -2490,6 +2617,12 @@ binder_voicecall_register(
         radio_client_add_indication_handler(voice_client,
             api->voice_call_state_changed_ind,
             binder_voicecall_call_state_changed_event, self);
+
+    /* SRVCC moves IMS calls to IRadio */
+    self->voice_event[VOICECALL_EVENT_SRVCC_STATE] =
+        radio_client_add_indication_handler(voice_client,
+            api->voice_srvcc_state_notify_ind,
+            binder_voicecall_srvcc_state_event, self);
 
     /* Register for ringback tone notifications */
     self->voice_event[VOICECALL_EVENT_RINGBACK_TONE] =
@@ -2563,6 +2696,7 @@ binder_voicecall_probe(
     self->remote_hangup_reasons = gutil_ints_ref(cfg->remote_hangup_reasons);
     self->local_release_ids = gutil_int_array_new();
     self->dial_ids = gutil_int_array_new();
+    self->srvcc_ids = gutil_int_array_new();
     self->idleq = gutil_idle_queue_new();
     self->ims_reg = binder_ims_reg_ref(modem->ims);
 
@@ -2610,6 +2744,7 @@ binder_voicecall_remove(
     gutil_int_array_free(self->local_release_ids, TRUE);
     gutil_int_array_free(self->dial_ids, TRUE);
     gutil_source_remove(self->dial_timeout_id);
+    gutil_int_array_free(self->srvcc_ids, TRUE);
     gutil_idle_queue_free(self->idleq);
 
     if (self->ext) {
@@ -2838,7 +2973,8 @@ static const BinderVoiceCallApi binder_voicecall_api_hidl = {
     binder_voicecall_api_read_last_call_fail_cause_hidl,
     RADIO_REQ_GET_CURRENT_CALLS,
     binder_voicecall_api_read_call_list_hidl,
-    binder_voicecall_api_read_ecclist_hidl
+    binder_voicecall_api_read_ecclist_hidl,
+    RADIO_IND_SRVCC_STATE_NOTIFY
 };
 
 /*==========================================================================*
@@ -3116,7 +3252,8 @@ static const BinderVoiceCallApi binder_voicecall_api_aidl = {
     binder_voicecall_api_read_last_call_fail_cause_aidl,
     RADIO_VOICE_REQ_GET_CURRENT_CALLS,
     binder_voicecall_api_read_call_list_aidl,
-    binder_voicecall_api_read_ecclist_aidl
+    binder_voicecall_api_read_ecclist_aidl,
+    (RADIO_IND)RADIO_VOICE_IND_SRVCC_STATE_NOTIFY /* IRadioVoice */
 };
 
 /*==========================================================================*
