@@ -26,6 +26,7 @@
 #include <ofono/watch.h>
 
 #include <radio_client.h>
+#include <radio_config.h>
 #include <radio_request.h>
 #include <radio_request_group.h>
 #include <radio_network_types.h>
@@ -85,6 +86,12 @@ typedef struct binder_sim {
     BinderSimCard* card;
     RadioRequestGroup* g;
     RadioRequestGroup* network_g;
+    RadioConfig* radio_config;
+    RadioRequest* slots_status_req;
+    RadioRequest* slot_mapping_req;
+    struct binder_sim_slot_set* slot_set;
+    guint32* slot_map;   /* logical slot -> physical slot */
+    guint slot_map_len;
     RadioRequest* query_pin_retries_req;
     GList* pin_cbd_list;
     int retries[OFONO_SIM_PASSWORD_INVALID];
@@ -135,6 +142,7 @@ typedef struct binder_sim_session_cbd {
     int ref_count;
     int channel;
     int cla;
+    GByteArray* resp; /* What the card has sent back so far */
     gpointer req_id; /* Actually RadioRequest pointer (but not a ref) */
 } BinderSimSessionCbData;
 
@@ -314,6 +322,9 @@ binder_sim_session_cbd_unref(
     if (--(cbd->ref_count) < 1) {
         binder_sim_card_sim_io_finished(cbd->card, cbd->req_id);
         binder_sim_card_unref(cbd->card);
+        if (cbd->resp) {
+            g_byte_array_free(cbd->resp, TRUE);
+        }
         gutil_slice_free(cbd);
     }
 }
@@ -2204,45 +2215,22 @@ binder_sim_close_channel(
     radio_request_unref(req);
 }
 
+/*
+ * The most a chain of GET RESPONSEs may bring back. An eUICC's longest
+ * answer (AuthenticateServer, with two certificates) is a few kilobytes;
+ * this only stops a card that keeps answering 61 xx for ever.
+ */
+#define LOGICAL_ACCESS_MAX_RESPONSE (64 * 1024)
+
 static
 void
-binder_sim_logical_access_get_results_cb(
+binder_sim_logical_access_cb(
     RadioRequest* req,
     RADIO_TX_STATUS status,
     RADIO_RESP resp,
     RADIO_ERROR error,
     const GBinderReader* args,
-    gpointer user_data)
-{
-    BinderSimSessionCbData* cbd = user_data;
-    ofono_sim_logical_access_cb_t cb = cbd->cb;
-    BinderSim* self = cbd->self;
-    struct ofono_error err;
-
-    if (status != RADIO_TX_STATUS_OK) {
-        DBG_(self, "iccTransmitApduLogicalChannel tx failed");
-    } else if (error != RADIO_ERROR_NONE) {
-        ofono_error("APDU transmit error %s", binder_radio_error_string(error));
-    } else {
-        BinderSimIoResponse* res = binder_sim_io_response_new(self, args);
-
-        if (res) {
-            if (binder_sim_io_response_ok(res)) {
-                cb(binder_error_ok(&err), res->data, res->data_len, cbd->data);
-            } else {
-                cb(binder_error_sim(&err, res->sw1, res->sw2), NULL, 0,
-                    cbd->data);
-            }
-            binder_sim_io_response_free(res);
-            return;
-        } else {
-            ofono_error("Failed to parse APDU response");
-        }
-    }
-
-    /* Error path */
-    cb(binder_error_failure(&err), NULL, 0, cbd->data);
-}
+    gpointer user_data);
 
 static
 void
@@ -2252,15 +2240,14 @@ binder_sim_logical_access_transmit(
     int p1,
     int p2,
     int p3,
-    const char* hex_data,
-    RadioRequestCompleteFunc cb)
+    const char* hex_data)
 {
     BinderSim* self = cbd->self;
     const BinderSimApi* api = self->api;
     GBinderWriter args;
     RadioRequest* req = radio_request_new2(self->g,
-        api->icc_transmit_apdu_logical_channel_req, &args, cb,
-        binder_sim_session_cbd_unref, cbd);
+        api->icc_transmit_apdu_logical_channel_req, &args,
+        binder_sim_logical_access_cb, binder_sim_session_cbd_unref, cbd);
 
     DBG_(self, "session=%u,cmd=%02X,%02X,%02X,%02X,%02X,%s", cbd->channel,
         cbd->cla, ins, p1, p2, p3, hex_data);
@@ -2269,6 +2256,66 @@ binder_sim_logical_access_transmit(
     radio_request_set_timeout(req, SIM_IO_TIMEOUT_SECS * 1000);
     binder_sim_session_cbd_start(cbd, req);
     radio_request_unref(req);
+}
+
+/*
+ * One answer from the card, to the command or to a GET RESPONSE.
+ *
+ * TS 102 221
+ * 7.3.1.1.5.2 Case 4 commands
+ *
+ * If the UICC receives a case 4 command, after processing
+ * the data sent with the C-APDU, it shall return:
+ *
+ * a) procedure bytes '61 xx' instructing the transport
+ * layer of the terminal to issue a GET RESPONSE command
+ * with a maximum length of 'xx'; or
+ * b) status indicating a warning or error condition (but
+ * not SW1 SW2 = '90 00').
+ *
+ * The GET RESPONSE command so issued is then treated as
+ * described for case 2 commands.
+ *
+ * A GET RESPONSE can itself end in 61 xx with data before it: there is
+ * more to come. Every piece is kept and the GET RESPONSEs go on until the
+ * card says something else, so oFono gets the whole response once, with
+ * the card's last status word, as the AT driver gives it. A modem may
+ * also hand back data with the first 61 xx; that is kept too.
+ */
+static
+void
+binder_sim_logical_access_response(
+    BinderSimSessionCbData* cbd,
+    const BinderSimIoResponse* res)
+{
+    if (res->data_len) {
+        if (!cbd->resp) {
+            cbd->resp = g_byte_array_sized_new(res->data_len + 2);
+        }
+        g_byte_array_append(cbd->resp, res->data, res->data_len);
+    }
+
+    if (res->sw1 == 0x61) {
+        if (cbd->resp && cbd->resp->len > LOGICAL_ACCESS_MAX_RESPONSE) {
+            struct ofono_error err;
+
+            ofono_error("APDU response too long");
+            cbd->cb(binder_error_failure(&err), NULL, 0, cbd->data);
+        } else {
+            binder_sim_logical_access_transmit(cbd, CMD_GET_RESPONSE,
+                0, 0, res->sw2, NULL);
+        }
+    } else {
+        struct ofono_error err;
+        const guint8 sw[2] = { (guint8) res->sw1, (guint8) res->sw2 };
+
+        if (!cbd->resp) {
+            cbd->resp = g_byte_array_sized_new(2);
+        }
+        g_byte_array_append(cbd->resp, sw, 2);
+        cbd->cb(binder_error_ok(&err), cbd->resp->data, cbd->resp->len,
+            cbd->data);
+    }
 }
 
 static
@@ -2282,7 +2329,6 @@ binder_sim_logical_access_cb(
     gpointer user_data)
 {
     BinderSimSessionCbData* cbd = user_data;
-    ofono_sim_logical_access_cb_t cb = cbd->cb;
     BinderSim* self = cbd->self;
     struct ofono_error err;
 
@@ -2294,33 +2340,7 @@ binder_sim_logical_access_cb(
         BinderSimIoResponse* res = binder_sim_io_response_new(self, args);
 
         if (res) {
-            /*
-             * TS 102 221
-             * 7.3.1.1.5.2 Case 4 commands
-             *
-             * If the UICC receives a case 4 command, after processing
-             * the data sent with the C-APDU, it shall return:
-             *
-             * a) procedure bytes '61 xx' instructing the transport
-             * layer of the terminal to issue a GET RESPONSE command
-             * with a maximum length of 'xx'; or
-             * b) status indicating a warning or error condition (but
-             * not SW1 SW2 = '90 00').
-             *
-             * The GET RESPONSE command so issued is then treated as
-             * described for case 2 commands.
-             */
-            if (res->sw1 == 0x61) {
-                binder_sim_logical_access_transmit(cbd,
-                    CMD_GET_RESPONSE, 0, 0, res->sw2, NULL,
-                    binder_sim_logical_access_get_results_cb);
-            } else if (binder_sim_io_response_ok(res)) {
-                cb(binder_error_ok(&err), res->data, res->data_len,
-                    cbd->data);
-            } else {
-                cb(binder_error_sim(&err, res->sw1, res->sw2), NULL, 0,
-                    cbd->data);
-            }
+            binder_sim_logical_access_response(cbd, res);
             binder_sim_io_response_free(res);
             return;
         } else {
@@ -2329,9 +2349,8 @@ binder_sim_logical_access_cb(
     }
 
     /* Error */
-    cb(binder_error_failure(&err), NULL, 0, cbd->data);
+    cbd->cb(binder_error_failure(&err), NULL, 0, cbd->data);
 }
-
 
 static
 void
@@ -2359,7 +2378,7 @@ binder_sim_logical_access(
     }
 
     binder_sim_logical_access_transmit(cbd, pdu[1], pdu[2], pdu[3], pdu[4],
-        hex_data, binder_sim_logical_access_cb);
+        hex_data);
     binder_sim_session_cbd_unref(cbd);
     g_free(tmp);
 }
@@ -2437,6 +2456,262 @@ binder_sim_refresh_cb(
     ofono_sim_refresh_full(self->sim);
 }
 
+/*==========================================================================*
+ * Card slot mapping (HIDL RadioConfig only)
+ *==========================================================================*/
+
+#define BINDER_SIM_MAX_LOGICAL_SLOTS 8
+
+typedef struct binder_sim_slot_set {
+    guint index;
+    ofono_sim_set_active_card_slot_cb_t cb;
+    void* data;
+} BinderSimSlotSet;
+
+static
+void
+binder_sim_slot_set_finish(
+    BinderSim* self,
+    gboolean ok)
+{
+    BinderSimSlotSet* set = self->slot_set;
+
+    if (set) {
+        struct ofono_error err;
+
+        self->slot_set = NULL;
+        if (ok) {
+            set->cb(binder_error_ok(&err), set->data);
+        } else {
+            set->cb(binder_error_failure(&err), set->data);
+        }
+        g_slice_free(BinderSimSlotSet, set);
+    }
+}
+
+static
+gboolean
+binder_sim_parse_slots_status(
+    BinderSim* self,
+    RADIO_CONFIG_RESP resp,
+    const GBinderReader* args)
+{
+    GBinderReader reader;
+    const guint8* vec;
+    gsize count = 0, elemsize = 0, i;
+    guint nlogical = 0;
+    guint32* map;
+
+    /* The 1.2 SimSlotStatus starts with the 1.0 one */
+    if (resp != RADIO_CONFIG_RESP_GET_SIM_SLOTS_STATUS &&
+        resp != RADIO_CONFIG_RESP_GET_SIM_SLOTS_STATUS_1_2) {
+        DBG_(self, "unexpected slot status response %d", resp);
+        return FALSE;
+    }
+
+    gbinder_reader_copy(&reader, args);
+    vec = gbinder_reader_read_hidl_vec(&reader, &count, &elemsize);
+    if (!vec || !count || elemsize < sizeof(RadioSimSlotStatus)) {
+        DBG_(self, "could not parse slot status");
+        return FALSE;
+    }
+
+    /* Each active physical slot is mapped to exactly one logical slot */
+    for (i = 0; i < count; i++) {
+        RadioSimSlotStatus slot;
+
+        memcpy(&slot, vec + i * elemsize, sizeof(slot));
+        if (slot.slotState == RADIO_SLOT_STATE_ACTIVE) {
+            if (slot.logicalSlotId >= BINDER_SIM_MAX_LOGICAL_SLOTS) {
+                ofono_warn("Invalid logical slot %u", slot.logicalSlotId);
+                return FALSE;
+            }
+            nlogical = MAX(nlogical, slot.logicalSlotId + 1);
+        }
+    }
+
+    map = nlogical ? g_new0(guint32, nlogical) : NULL;
+    for (i = 0; i < count; i++) {
+        RadioSimSlotStatus slot;
+
+        memcpy(&slot, vec + i * elemsize, sizeof(slot));
+        if (slot.slotState == RADIO_SLOT_STATE_ACTIVE &&
+            slot.logicalSlotId < nlogical) {
+            map[slot.logicalSlotId] = (guint32) i;
+            if (slot.logicalSlotId == self->card->slot) {
+                DBG_(self, "logical slot %u <- physical slot %u",
+                    self->card->slot, (guint) i);
+                /* ofono numbers card slots from 1 */
+                ofono_sim_set_active_card_slot(self->sim, (guint) i + 1);
+            }
+        }
+    }
+
+    g_free(self->slot_map);
+    self->slot_map = map;
+    self->slot_map_len = nlogical;
+
+    DBG_(self, "%u physical slot(s), %u logical", (guint) count, nlogical);
+    ofono_sim_set_card_slot_count(self->sim, (guint) count);
+    return self->card->slot < self->slot_map_len;
+}
+
+static
+void
+binder_sim_slot_mapping_cb(
+    RadioRequest* req,
+    RADIO_TX_STATUS status,
+    RADIO_CONFIG_RESP resp,
+    RADIO_ERROR error,
+    const GBinderReader* args,
+    gpointer user_data);
+
+static
+gboolean
+binder_sim_send_slot_mapping(
+    BinderSim* self)
+{
+    const guint len = self->slot_map_len;
+    guint32* map = g_memdup(self->slot_map, len * sizeof(guint32));
+    GBinderWriter writer;
+    RadioRequest* req;
+    guint i;
+
+    map[self->card->slot] = self->slot_set->index;
+    for (i = 0; i < len; i++) {
+        DBG_(self, "logical slot %u -> physical slot %u", i, map[i]);
+    }
+
+    req = radio_config_request_new(self->radio_config,
+        RADIO_CONFIG_REQ_SET_SIM_SLOTS_MAPPING, &writer,
+        binder_sim_slot_mapping_cb, NULL, self);
+    gbinder_writer_add_cleanup(&writer, g_free, map);
+    gbinder_writer_append_hidl_vec(&writer, map, len, sizeof(guint32));
+    radio_request_set_timeout(req, SIM_IO_TIMEOUT_SECS * 1000);
+
+    /* The first attempt tends to fail while the card is still settling */
+    radio_request_set_retry(req, 3000, 2);
+
+    radio_request_drop(self->slot_mapping_req);
+    self->slot_mapping_req = radio_request_try_submit(req);
+    return self->slot_mapping_req != NULL;
+}
+
+static
+void
+binder_sim_slots_status_cb(
+    RadioRequest* req,
+    RADIO_TX_STATUS status,
+    RADIO_CONFIG_RESP resp,
+    RADIO_ERROR error,
+    const GBinderReader* args,
+    gpointer user_data)
+{
+    BinderSim* self = user_data;
+    gboolean ok = FALSE;
+
+    GASSERT(self->slots_status_req == req);
+    radio_request_unref(self->slots_status_req);
+    self->slots_status_req = NULL;
+
+    if (status != RADIO_TX_STATUS_OK || error != RADIO_ERROR_NONE) {
+        DBG_(self, "no slot status (status %d, error %s)", status,
+            binder_radio_error_string(error));
+    } else {
+        ok = binder_sim_parse_slots_status(self, resp, args);
+    }
+
+    /* A switch may have been waiting for the map */
+    if (self->slot_set && !self->slot_mapping_req) {
+        if (!ok || !binder_sim_send_slot_mapping(self)) {
+            ofono_error("No slot mapping available");
+            binder_sim_slot_set_finish(self, FALSE);
+        }
+    }
+}
+
+static
+gboolean
+binder_sim_query_slots_status(
+    BinderSim* self)
+{
+    if (!self->radio_config ||
+        radio_config_interface_type(self->radio_config) !=
+            RADIO_INTERFACE_TYPE_HIDL) {
+        return FALSE;
+    }
+    if (!self->slots_status_req) {
+        RadioRequest* req = radio_config_request_new(self->radio_config,
+            RADIO_CONFIG_REQ_GET_SIM_SLOTS_STATUS, NULL,
+            binder_sim_slots_status_cb, NULL, self);
+
+        radio_request_set_timeout(req, SIM_IO_TIMEOUT_SECS * 1000);
+        self->slots_status_req = radio_request_try_submit(req);
+    }
+    return self->slots_status_req != NULL;
+}
+
+static
+void
+binder_sim_slot_mapping_cb(
+    RadioRequest* req,
+    RADIO_TX_STATUS status,
+    RADIO_CONFIG_RESP resp,
+    RADIO_ERROR error,
+    const GBinderReader* args,
+    gpointer user_data)
+{
+    BinderSim* self = user_data;
+    const gboolean ok = status == RADIO_TX_STATUS_OK &&
+        error == RADIO_ERROR_NONE;
+
+    GASSERT(self->slot_mapping_req == req);
+    radio_request_unref(self->slot_mapping_req);
+    self->slot_mapping_req = NULL;
+
+    DBG_(self, "status %d error %s", status, binder_radio_error_string(error));
+    if (ok) {
+        /* Pick up the new mapping */
+        binder_sim_query_slots_status(self);
+    }
+    binder_sim_slot_set_finish(self, ok);
+}
+
+static
+void
+binder_sim_set_active_card_slot(
+    struct ofono_sim* sim,
+    unsigned int index,
+    ofono_sim_set_active_card_slot_cb_t cb,
+    void* data)
+{
+    BinderSim* self = binder_sim_get_data(sim);
+    BinderSimSlotSet* set;
+
+    if (self->slot_set) {
+        struct ofono_error err;
+
+        ofono_error("Slot switch already in progress");
+        cb(binder_error_failure(&err), data);
+        return;
+    }
+
+    set = g_slice_new0(BinderSimSlotSet);
+    set->index = index;
+    set->cb = cb;
+    set->data = data;
+    self->slot_set = set;
+
+    if (self->card->slot < self->slot_map_len && !self->slots_status_req) {
+        if (!binder_sim_send_slot_mapping(self)) {
+            binder_sim_slot_set_finish(self, FALSE);
+        }
+    } else if (!binder_sim_query_slots_status(self)) {
+        ofono_error("No slot mapping available");
+        binder_sim_slot_set_finish(self, FALSE);
+    }
+}
+
 static
 gboolean
 binder_sim_register(
@@ -2450,6 +2725,7 @@ binder_sim_register(
     self->idle_id = 0;
 
     ofono_sim_register(self->sim);
+    binder_sim_query_slots_status(self);
 
     /* Register for change notifications */
     self->card_event_id[SIM_CARD_STATUS_EVENT] =
@@ -2491,6 +2767,7 @@ binder_sim_probe(
     self->card = binder_sim_card_ref(modem->sim_card);
     self->g = radio_request_group_new(sim_client);
     self->network_g = radio_request_group_new(modem->clients.network_client);
+    self->radio_config = radio_config_new();
     self->watch = ofono_watch_new(binder_modem_get_path(modem));
     self->sim = sim;
     self->api = api;
@@ -2517,6 +2794,13 @@ static void binder_sim_remove(struct ofono_sim *sim)
     radio_request_group_unref(self->g);
     radio_request_group_cancel(self->network_g);
     radio_request_group_unref(self->network_g);
+    radio_request_drop(self->slots_status_req);
+    radio_request_drop(self->slot_mapping_req);
+    radio_config_unref(self->radio_config);
+    if (self->slot_set) {
+        g_slice_free(BinderSimSlotSet, self->slot_set);
+    }
+    g_free(self->slot_map);
 
     gutil_source_remove(self->list_apps_id);
     gutil_source_remove(self->idle_id);
@@ -2867,7 +3151,8 @@ static const struct ofono_sim_driver binder_sim_driver = {
     .session_read_binary    = binder_sim_session_read_binary,
     .session_read_record    = binder_sim_session_read_record,
     .session_read_info      = binder_sim_session_read_info,
-    .logical_access         = binder_sim_logical_access
+    .logical_access         = binder_sim_logical_access,
+    .set_active_card_slot   = binder_sim_set_active_card_slot
 };
 
 void

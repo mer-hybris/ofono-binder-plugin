@@ -11,6 +11,8 @@ all:
 	@$(MAKE) -C unit_ext_slot $*
 	@$(MAKE) -C unit_oplist $*
 	@$(MAKE) -C unit_radio_caps $*
+	@$(MAKE) -C unit_sim $*
+	@$(MAKE) -C unit_sim_card $*
 	@$(MAKE) -C unit_sim_settings $*
 	@$(MAKE) -C unit_system $*
 	@$(MAKE) -C unit_util $*
