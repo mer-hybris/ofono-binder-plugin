@@ -100,7 +100,8 @@ CC ?= $(CROSS_COMPILE)gcc
 LD = $(CC)
 STRIP ?= strip
 WARNINGS = -Wall
-BASE_FLAGS = -g -fPIC -fvisibility=hidden
+BASE_FLAGS = -g -fPIC -fvisibility=hidden \
+  -Wstrict-aliasing -Wunused-result -Wcast-function-type -Wimplicit-fallthrough
 FULL_CFLAGS = $(BASE_FLAGS) $(CFLAGS) $(DEFINES) $(WARNINGS) -MMD -MP \
   -DGLIB_VERSION_MAX_ALLOWED=GLIB_VERSION_2_32 \
   -DGLIB_VERSION_MIN_REQUIRED=GLIB_VERSION_MAX_ALLOWED \

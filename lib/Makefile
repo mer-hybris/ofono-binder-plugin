@@ -72,7 +72,8 @@ COVERAGE_BUILD_DIR = $(BUILD_DIR)/coverage
 CC ?= $(CROSS_COMPILE)gcc
 LD = $(CC)
 STRIP ?= strip
-WARNINGS = -Wall -Wstrict-aliasing -Wunused-result
+WARNINGS = -Wall -Wstrict-aliasing -Wunused-result \
+  -Wcast-function-type -Wimplicit-fallthrough
 INCLUDES = -I$(INCLUDE_DIR)
 BASE_FLAGS = -fPIC -g
 FULL_CFLAGS = $(BASE_FLAGS) $(CFLAGS) $(DEFINES) $(WARNINGS) $(INCLUDES) \
