@@ -1781,13 +1781,19 @@ binder_voicecall_ext_supp_svc_notification(
     void* user_data)
 {
     BinderVoiceCall* self = user_data;
+    /*
+     * Which call it is about, if the extension says. oFono's own guess
+     * (id 0) only works with a single call, e.g. it drops a remote hold
+     * while another call is on hold here.
+     */
+    const guint id = binder_ext_call_get_ssn_call_id(ext, ssn);
 
     if (ssn->mt) {
         struct ofono_phone_number ph;
 
         /* MT unsolicited result code */
-        DBG_(self, "MT code: %d, index: %d type: %d number: %s",  ssn->code,
-            ssn->index, ssn->type, ssn->number);
+        DBG_(self, "MT code: %d, index: %d type: %d number: %s call: %u",
+            ssn->code, ssn->index, ssn->type, ssn->number, id);
 
         if (ssn->number && ssn->number[0]) {
             ph.type = ssn->type;
@@ -1796,11 +1802,13 @@ binder_voicecall_ext_supp_svc_notification(
             ph.type = OFONO_NUMBER_TYPE_UNKNOWN;
             ph.number[0] = 0;
         }
-        ofono_voicecall_ssn_mt_notify(self->vc, 0, ssn->code, ssn->index, &ph);
+        ofono_voicecall_ssn_mt_notify(self->vc, id, ssn->code, ssn->index,
+            &ph);
     } else {
         /* MO intermediate result code */
-        DBG_(self, "MO code: %d, index: %d",  ssn->code, ssn->index);
-        ofono_voicecall_ssn_mo_notify(self->vc, 0, ssn->code, ssn->index);
+        DBG_(self, "MO code: %d, index: %d call: %u", ssn->code, ssn->index,
+            id);
+        ofono_voicecall_ssn_mo_notify(self->vc, id, ssn->code, ssn->index);
     }
 }
 

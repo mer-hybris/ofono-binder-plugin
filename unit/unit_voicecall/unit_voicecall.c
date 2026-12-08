@@ -94,6 +94,12 @@ typedef struct test_context {
     guint cb_failed;
     guint last_id;       /* In ofono_voicecall_notify */
     int last_status;
+    guint ssn_mt;        /* ofono_voicecall_ssn_mt_notify calls */
+    guint ssn_mo;        /* ofono_voicecall_ssn_mo_notify calls */
+    guint ssn_id;        /* The call id of the last of either */
+    int ssn_code;
+    int ssn_index;
+    struct ofono_phone_number ssn_ph; /* MT only */
 } TestContext;
 
 static TestContext test;
@@ -842,6 +848,10 @@ ofono_voicecall_ssn_mo_notify(
     int code,
     int index)
 {
+    test.ssn_mo++;
+    test.ssn_id = id;
+    test.ssn_code = code;
+    test.ssn_index = index;
 }
 
 void
@@ -852,6 +862,11 @@ ofono_voicecall_ssn_mt_notify(
     int index,
     const struct ofono_phone_number* ph)
 {
+    test.ssn_mt++;
+    test.ssn_id = id;
+    test.ssn_code = code;
+    test.ssn_index = index;
+    test.ssn_ph = *ph;
 }
 
 void
@@ -1751,6 +1766,8 @@ typedef struct test_ext_call {
     BinderExtCallInfo info[TEST_MAX_CALLS];
     BinderExtCallFunc calls_changed;
     void* calls_changed_data;
+    BinderExtCallSuppSvcNotifyFunc ssn;
+    void* ssn_data;
     gboolean refuse_hangup;
     guint dials;
     guint hangups;
@@ -1877,6 +1894,20 @@ test_ext_call_add_calls_changed_handler(
 }
 
 static
+gulong
+test_ext_call_add_ssn_handler(
+    BinderExtCall* ext,
+    BinderExtCallSuppSvcNotifyFunc handler,
+    void* user_data)
+{
+    TestExtCall* self = TEST_EXT_CALL(ext);
+
+    self->ssn = handler;
+    self->ssn_data = user_data;
+    return 2;
+}
+
+static
 void
 test_ext_call_remove_handler(
     BinderExtCall* ext,
@@ -1887,6 +1918,9 @@ test_ext_call_remove_handler(
     if (id == 1) {
         self->calls_changed = NULL;
         self->calls_changed_data = NULL;
+    } else if (id == 2) {
+        self->ssn = NULL;
+        self->ssn_data = NULL;
     }
 }
 
@@ -1901,6 +1935,7 @@ test_ext_call_iface_init(
     iface->hangup = test_ext_call_hangup;
     iface->cancel = test_ext_call_cancel;
     iface->add_calls_changed_handler = test_ext_call_add_calls_changed_handler;
+    iface->add_ssn_handler = test_ext_call_add_ssn_handler;
     iface->remove_handler = test_ext_call_remove_handler;
 }
 
@@ -1953,6 +1988,42 @@ test_ext_slot_class_init(
 {
     klass->get_interface = test_ext_slot_get_interface;
     G_OBJECT_CLASS(klass)->finalize = test_ext_slot_finalize;
+}
+
+/*
+ * The same extension, built against version 1 of the interface: its
+ * notifications have no call id.
+ */
+typedef TestExtCallClass TestV1ExtCallClass;
+typedef TestExtCall TestV1ExtCall;
+
+static void test_v1_ext_call_iface_init(BinderExtCallInterface* iface);
+G_DEFINE_TYPE_WITH_CODE(TestV1ExtCall, test_v1_ext_call, TEST_TYPE_EXT_CALL,
+G_IMPLEMENT_INTERFACE(BINDER_EXT_TYPE_CALL, test_v1_ext_call_iface_init))
+
+#define TEST_TYPE_V1_EXT_CALL test_v1_ext_call_get_type()
+
+static
+void
+test_v1_ext_call_iface_init(
+    BinderExtCallInterface* iface)
+{
+    /* The rest is copied from the parent's */
+    iface->version = 1;
+}
+
+static
+void
+test_v1_ext_call_init(
+    TestV1ExtCall* self)
+{
+}
+
+static
+void
+test_v1_ext_call_class_init(
+    TestV1ExtCallClass* klass)
+{
 }
 
 /* The extension answers the request in flight */
@@ -2051,6 +2122,126 @@ test_finish_ext(
     g_assert(!slot->call->req_id);
     test_finish();
     g_object_unref(slot);
+}
+
+/*==========================================================================*
+ * ext_ssn: a notification from the extension goes to oFono for the call
+ * the extension names, as oFono knows it; the extension's call ids are
+ * oFono's. One built against version 1 names none, as before.
+ *==========================================================================*/
+
+static
+void
+test_ext_ssn_send(
+    TestExtCall* ext,
+    gboolean mt,
+    int code,
+    guint call_id)
+{
+    BinderExtCallSuppSvcNotify ssn;
+
+    memset(&ssn, 0, sizeof(ssn));
+    ssn.mt = mt;
+    ssn.code = code;
+    ssn.index = 7;  /* A CUG index, not a call */
+    ssn.type = BINDER_EXT_TOA_INTERNATIONAL;
+    ssn.number = mt ? "+31612345678" : NULL;
+    ssn.call_id = call_id;
+    g_assert(ext->ssn);
+    ext->ssn(BINDER_EXT_CALL(ext), &ssn, ext->ssn_data);
+}
+
+static
+void
+test_ext_ssn(
+    gconstpointer data)
+{
+    const gboolean v1 = GPOINTER_TO_INT(data);
+    TestExtSlot* slot = g_object_new(TEST_TYPE_EXT_SLOT, NULL);
+    TestExtCall* ext;
+
+    if (v1) {
+        g_object_unref(slot->call);
+        slot->call = g_object_new(TEST_TYPE_V1_EXT_CALL, NULL);
+    }
+    ext = slot->call;
+    test_start_with((BinderExtSlot*)slot);
+
+    /* Two calls, so oFono can't tell which one by itself */
+    test_ext_list(ext, 2, BINDER_EXT_CALL_STATE_ACTIVE);
+    g_assert_cmpuint(test.notified, == , 2);
+    g_assert_cmpuint(test.last_id, == , 2);
+    ext->info[0].state = BINDER_EXT_CALL_STATE_HOLDING;
+    ext->calls_changed(BINDER_EXT_CALL(ext), ext->calls_changed_data);
+    g_assert_cmpuint(test.notified, == , 3);
+    g_assert_cmpuint(test.last_id, == , 1);
+
+    /* The far end of call 2 holds it, then resumes it */
+    test_ext_ssn_send(ext, TRUE, 2, 2);
+    g_assert_cmpuint(test.ssn_mt, == , 1);
+    g_assert_cmpuint(test.ssn_id, == , v1 ? 0 : 2);
+    g_assert_cmpint(test.ssn_code, == , 2);
+    g_assert_cmpint(test.ssn_index, == , 7);
+    g_assert_cmpint(test.ssn_ph.type, == , BINDER_EXT_TOA_INTERNATIONAL);
+    g_assert_cmpstr(test.ssn_ph.number, == , "+31612345678");
+    test_ext_ssn_send(ext, TRUE, 3, 1);
+    g_assert_cmpuint(test.ssn_mt, == , 2);
+    g_assert_cmpuint(test.ssn_id, == , v1 ? 0 : 1);
+    g_assert_cmpint(test.ssn_code, == , 3);
+
+    /* An extension that doesn't know the call says 0, and that goes on */
+    test_ext_ssn_send(ext, TRUE, 2, 0);
+    g_assert_cmpuint(test.ssn_mt, == , 3);
+    g_assert_cmpuint(test.ssn_id, == , 0);
+
+    /* No number, no type */
+    test_ext_ssn_send(ext, TRUE, 3, 0);
+    g_assert_cmpuint(test.ssn_mt, == , 4);
+
+    /* MO the same way */
+    test_ext_ssn_send(ext, FALSE, 1, 2);
+    g_assert_cmpuint(test.ssn_mo, == , 1);
+    g_assert_cmpuint(test.ssn_mt, == , 4);
+    g_assert_cmpuint(test.ssn_id, == , v1 ? 0 : 2);
+    g_assert_cmpint(test.ssn_code, == , 1);
+    g_assert_cmpint(test.ssn_index, == , 7);
+
+    /* The driver lets go of the handler */
+    g_assert(!ext->req_id);
+    test_finish();
+    g_assert(!ext->ssn);
+    g_object_unref(slot);
+}
+
+/*==========================================================================*
+ * ext_dial_hangup: a dial the extension doesn't list yet can be hung up
+ *==========================================================================*/
+
+static
+void
+test_ext_dial_hangup(
+    gconstpointer data)
+{
+    const gboolean all = GPOINTER_TO_INT(data);
+    TestExtSlot* slot = test_start_ext_dial();
+    TestExtCall* ext = slot->call;
+
+    /* Nothing lists the dial, oFono's core holds it as call 1 */
+    if (all) {
+        test.driver->hangup_all(test.vc, test_cb, NULL);
+    } else {
+        test.driver->hangup_active(test.vc, test_cb, NULL);
+    }
+
+    /* It goes to the extension, and the hangup waits for it */
+    g_assert_cmpuint(ext->hangups, == , 1);
+    g_assert_cmpuint(ext->last_hangup_id, == , 1);
+    g_assert_cmpuint(test.cb_ok, == , 0);
+    g_assert(!test_find_pending(RADIO_REQ_HANGUP));
+    test_ext_complete(ext, BINDER_EXT_CALL_RESULT_OK);
+    g_assert_cmpuint(test.cb_ok, == , 1);
+    g_assert_cmpuint(test.cb_failed, == , 0);
+    test_finish_ext(slot);
 }
 
 /*==========================================================================*
@@ -2386,6 +2577,10 @@ int main(int argc, char* argv[])
     g_test_add_func(TEST_("ext_dial_unlisted"), test_ext_dial_unlisted);
     g_test_add_func(TEST_("ext_dial_listed_first"),
         test_ext_dial_listed_first);
+    g_test_add_data_func(TEST_("ext_ssn"), GINT_TO_POINTER(FALSE),
+        test_ext_ssn);
+    g_test_add_data_func(TEST_("ext_ssn_v1"), GINT_TO_POINTER(TRUE),
+        test_ext_ssn);
     g_test_add_func(TEST_("srvcc"), test_srvcc);
     g_test_add_func(TEST_("srvcc_ext_first"), test_srvcc_ext_first);
     g_test_add_func(TEST_("srvcc_ext_late"), test_srvcc_ext_late);
