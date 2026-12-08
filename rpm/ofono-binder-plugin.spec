@@ -1,6 +1,6 @@
 Name: ofono-binder-plugin
 
-Version: 1.1.43
+Version: 1.1.44
 Release: 1
 Summary: Binder based ofono plugin
 License: GPLv2
