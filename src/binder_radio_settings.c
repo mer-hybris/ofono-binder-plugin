@@ -1,6 +1,7 @@
 /*
  *  oFono - Open Source Telephony - binder based adaptation
  *
+ *  Copyright (C) 2026 Jolla Mobile Ltd
  *  Copyright (C) 2021-2022 Jolla Ltd.
  *
  *  This program is free software; you can redistribute it and/or modify
@@ -20,6 +21,8 @@
 #include "binder_log.h"
 
 #include <ofono/radio-settings.h>
+
+#include <gutil_misc.h>
 
 typedef struct binder_radio_settings {
     struct ofono_radio_settings* rs;
@@ -207,9 +210,7 @@ binder_radio_settings_remove(
     BinderRadioSettings* self = binder_radio_settings_get_data(rs);
 
     DBG_(self, "");
-    if (self->callback_id) {
-        g_source_remove(self->callback_id);
-    }
+    gutil_source_remove(self->callback_id);
     binder_sim_settings_unref(self->settings);
     g_free(self->log_prefix);
     g_free(self);

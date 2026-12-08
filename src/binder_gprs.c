@@ -1,6 +1,7 @@
 /*
  *  oFono - Open Source Telephony - binder based adaptation
  *
+ *  Copyright (C) 2026 Jolla Mobile Ltd
  *  Copyright (C) 2021-2022 Jolla Ltd.
  *
  *  This program is free software; you can redistribute it and/or modify
@@ -26,6 +27,8 @@
 #include <ofono/misc.h>
 #include <ofono/netreg.h>
 #include <ofono/watch.h>
+
+#include <gutil_misc.h>
 
 enum binder_gprs_network_events {
     NETWORK_EVENT_DATA_STATE,
@@ -161,10 +164,8 @@ binder_gprs_set_attached(
 
     if (binder_data_allowed(self->data) || !attached) {
         DBG_(self, "attached: %d", attached);
-        if (self->set_attached_id) {
-            g_source_remove(self->set_attached_id);
-        }
         self->attached = attached;
+        gutil_source_remove(self->set_attached_id);
         self->set_attached_id = g_idle_add_full(G_PRIORITY_DEFAULT_IDLE,
             binder_gprs_set_attached_cb, binder_gprs_cbd_new(self, cb, data),
             binder_gprs_cbd_free);
@@ -296,13 +297,8 @@ binder_gprs_remove(
 
     DBG_(self, "");
 
-    if (self->set_attached_id) {
-        g_source_remove(self->set_attached_id);
-    }
-
-    if (self->init_id) {
-        g_source_remove(self->init_id);
-    }
+    gutil_source_remove(self->set_attached_id);
+    gutil_source_remove(self->init_id);
 
     binder_network_remove_all_handlers(self->network, self->network_event_id);
     binder_network_unref(self->network);

@@ -1,7 +1,7 @@
 /*
  *  oFono - Open Source Telephony - binder based adaptation
  *
- *  Copyright (C) 2024 Slava Monich <slava@monich.com>
+ *  Copyright (C) 2026 Jolla Mobile Ltd
  *  Copyright (C) 2022 Jolla Ltd.
  *
  *  This program is free software; you can redistribute it and/or modify
@@ -26,6 +26,7 @@
 #include <ofono/ims.h>
 
 #include <gutil_macros.h>
+#include <gutil_misc.h>
 
 typedef struct binder_ims {
     struct ofono_ims* handle;
@@ -228,9 +229,7 @@ binder_ims_remove(
 
     DBG_(self, "");
 
-    if (self->start_id) {
-        g_source_remove(self->start_id);
-    }
+    gutil_source_remove(self->start_id);
 
     if (self->ext) {
         binder_ext_ims_cancel(self->ext, self->ext_req_id);
