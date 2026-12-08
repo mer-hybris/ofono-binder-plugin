@@ -48,6 +48,9 @@
 #define VOICECALL_BLOCK_TIMEOUT_MS (5*1000)
 #define VOICECALL_DIAL_TIMEOUT_MS (300* 1000)
 
+/* How long a call list poll may wait for a call control response */
+#define VOICECALL_CLCC_DEFER_TIMEOUT_MS (5*1000)
+
 enum binder_voicecall_events {
     VOICECALL_EVENT_CALL_STATE_CHANGED,
     VOICECALL_EVENT_SUPP_SVC_NOTIFICATION,
@@ -147,6 +150,9 @@ typedef struct binder_voicecall {
     GUtilInts* remote_hangup_reasons;
     RadioRequest* dtmf_req;
     RadioRequest* clcc_poll_req;
+    guint clcc_ops;      /* Number of outstanding call control requests */
+    guint clcc_defer_id; /* Timeout, non-zero while polls are being held */
+    gboolean clcc_wanted; /* A poll was held and is yet to be sent */
     guint ext_send_dtmf_id;
     gboolean use_start_stop_dtmf;
     guint dtmf_timer_id;
@@ -915,14 +921,68 @@ void
 binder_voicecall_clcc_poll(
     BinderVoiceCall* self)
 {
-    if (!self->clcc_poll_req) {
+    if (self->clcc_defer_id) {
+        DBG_(self, "holding the poll, %u request(s) pending", self->clcc_ops);
+        self->clcc_wanted = TRUE;
+    } else if (!self->clcc_poll_req) {
         RadioRequest* req = radio_request_new2(self->voice_g,
             self->api->voice_get_current_calls_req, NULL,
             binder_voicecall_clcc_poll_cb, NULL, self);
 
         radio_request_set_retry(req, BINDER_RETRY_MS, -1);
         radio_request_set_retry_func(req, binder_voicecall_clcc_retry);
+        self->clcc_wanted = FALSE;
         self->clcc_poll_req = radio_request_try_submit(req);
+    }
+}
+
+static
+gboolean
+binder_voicecall_clcc_defer_timeout(
+    gpointer user_data)
+{
+    BinderVoiceCall* self = user_data;
+
+    ofono_warn("%u call control request(s) unanswered, polling calls anyway",
+        self->clcc_ops);
+    self->clcc_defer_id = 0;
+    if (self->clcc_wanted) {
+        binder_voicecall_clcc_poll(self);
+    }
+    return G_SOURCE_REMOVE;
+}
+
+/*
+ * No call list polls while a call control request is pending, as Android's
+ * pollCallsWhenSafe(): a list caught mid-swap has both calls held.
+ */
+static
+void
+binder_voicecall_clcc_defer_begin(
+    BinderVoiceCall* self)
+{
+    self->clcc_ops++;
+    gutil_source_remove(self->clcc_defer_id);
+    self->clcc_defer_id = g_timeout_add(VOICECALL_CLCC_DEFER_TIMEOUT_MS,
+        binder_voicecall_clcc_defer_timeout, self);
+
+    /* It could retry mid-operation, and its result is obsolete anyway */
+    if (self->clcc_poll_req) {
+        radio_request_drop(self->clcc_poll_req);
+        self->clcc_poll_req = NULL;
+        self->clcc_wanted = TRUE;
+    }
+}
+
+static
+void
+binder_voicecall_clcc_defer_end(
+    BinderVoiceCall* self)
+{
+    GASSERT(self->clcc_ops > 0);
+    if (!--self->clcc_ops) {
+        gutil_source_remove(self->clcc_defer_id);
+        self->clcc_defer_id = 0;
     }
 }
 
@@ -964,6 +1024,15 @@ binder_voicecall_request_submitted(
 {
     binder_voicecall_cbd_ref(cbd);
     binder_voicecall_request_started(cbd);
+}
+
+static
+void
+binder_voicecall_radio_request_submitted(
+    BinderVoiceCallCbData* cbd)
+{
+    binder_voicecall_request_started(cbd);
+    binder_voicecall_clcc_defer_begin(cbd->self);
 }
 
 static
@@ -1010,6 +1079,8 @@ binder_voicecall_cbd_complete(
 {
     BinderVoiceCallCbData* data = user_data;
 
+    /* This is also where a failed or timed out request ends up */
+    binder_voicecall_clcc_defer_end(data->self);
     binder_voicecall_clcc_poll(data->self);
     binder_voicecall_request_completed(data, status == RADIO_TX_STATUS_OK &&
         error == RADIO_ERROR_NONE);
@@ -1104,7 +1175,7 @@ binder_voicecall_request_submit(
     if (binder_submit_request2(self->voice_g, code,
         binder_voicecall_cbd_complete,
         binder_voicecall_cbd_destroy, binder_voicecall_cbd_ref(cbd))) {
-        binder_voicecall_request_started(cbd);
+        binder_voicecall_radio_request_submitted(cbd);
     }
 }
 
@@ -1384,7 +1455,7 @@ binder_voicecall_submit_hangup_req(
 
     /* Request data will be unref'ed when the request is done */
     if (radio_request_submit(req)) {
-        binder_voicecall_request_started(cbd);
+        binder_voicecall_radio_request_submitted(cbd);
     }
     radio_request_unref(req);
 }
@@ -2046,7 +2117,7 @@ binder_voicecall_private_chat(
     DBG_(self, "Private chat with id %d", cid);
     gbinder_writer_append_int32(&writer, cid);
     if (radio_request_submit(req)) {
-        binder_voicecall_request_started(cbd);
+        binder_voicecall_radio_request_submitted(cbd);
     }
     radio_request_unref(req);
     binder_voicecall_cbd_unref(cbd);
@@ -2519,6 +2590,7 @@ binder_voicecall_remove(
     g_slist_free_full(self->calls, binder_voicecall_info_free);
 
     gutil_source_remove(self->dtmf_timer_id);
+    gutil_source_remove(self->clcc_defer_id);
     radio_request_drop(self->dtmf_req);
     radio_request_drop(self->clcc_poll_req);
 

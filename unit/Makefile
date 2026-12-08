@@ -14,6 +14,7 @@ all:
 	@$(MAKE) -C unit_sim_settings $*
 	@$(MAKE) -C unit_system $*
 	@$(MAKE) -C unit_util $*
+	@$(MAKE) -C unit_voicecall $*
 
 clean: unitclean
 	rm -f coverage/*.gcov
