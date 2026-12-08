@@ -49,6 +49,19 @@ binder_ext_call_get_interface_flags(
         BINDER_EXT_CALL_INTERFACE_NO_FLAGS;
 }
 
+guint
+binder_ext_call_get_ssn_call_id(
+    BinderExtCall* self,
+    const BinderExtCallSuppSvcNotify* ssn)
+{
+    /*
+     * The notification comes from the implementation, which only has
+     * call_id if it was built against version 2 or later.
+     */
+    return (G_LIKELY(self) && G_LIKELY(ssn) &&
+        GET_IFACE(self)->version >= 2) ? ssn->call_id : 0;
+}
+
 const BinderExtCallInfo* const*
 binder_ext_call_get_calls(
     BinderExtCall* self)
