@@ -121,6 +121,8 @@ typedef struct binder_ext_call_supp_svc_notify {
     int index;
     BINDER_EXT_TOA type; /* MT only */
     const char* number;  /* MT only */
+    /* Since version 2, read with binder_ext_call_get_ssn_call_id() */
+    guint call_id;       /* The call it is about, 0 if unknown */
 } BinderExtCallSuppSvcNotify;
 
 typedef struct binder_ext_call_info {
@@ -188,6 +190,11 @@ binder_ext_call_get_interface_flags(
 const BinderExtCallInfo* const*
 binder_ext_call_get_calls(
     BinderExtCall* ext);
+
+guint
+binder_ext_call_get_ssn_call_id(
+    BinderExtCall* ext,
+    const BinderExtCallSuppSvcNotify* ssn);
 
 guint
 binder_ext_call_dial(

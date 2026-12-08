@@ -13,7 +13,8 @@ unit_oplist \
 unit_radio_caps \
 unit_sim_settings \
 unit_system \
-unit_util"
+unit_util \
+unit_voicecall"
 
 function err() {
     echo "*** ERROR!" $1

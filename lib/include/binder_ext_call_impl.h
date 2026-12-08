@@ -23,7 +23,11 @@
 
 G_BEGIN_DECLS
 
-#define BINDER_EXT_CALL_INTERFACE_VERSION 1
+/*
+ * Version 2: BinderExtCallSuppSvcNotify has call_id. Implementations
+ * that say version 2 set it, to 0 when they don't know the call.
+ */
+#define BINDER_EXT_CALL_INTERFACE_VERSION 2
 
 /*
  * Implementation sets field to BINDER_EXT_CALL_INTERFACE_VERSION.

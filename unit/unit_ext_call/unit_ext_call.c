@@ -56,6 +56,43 @@ test_dummy_call_class_init(
 }
 
 /*==========================================================================*
+ * An implementation built against version 1 (no call id in notifications)
+ *==========================================================================*/
+
+typedef GObjectClass TestV1CallClass;
+typedef struct test_v1_call {
+    GObject parent;
+} TestV1Call;
+
+static void test_v1_call_iface_init(BinderExtCallInterface* iface);
+G_DEFINE_TYPE_WITH_CODE(TestV1Call, test_v1_call, G_TYPE_OBJECT,
+G_IMPLEMENT_INTERFACE(BINDER_EXT_TYPE_CALL, test_v1_call_iface_init))
+
+#define TEST_TYPE_V1_CALL test_v1_call_get_type()
+
+static
+void
+test_v1_call_iface_init(
+    BinderExtCallInterface* iface)
+{
+    iface->version = 1;
+}
+
+static
+void
+test_v1_call_init(
+    TestV1Call* self)
+{
+}
+
+static
+void
+test_v1_call_class_init(
+    TestV1CallClass* klass)
+{
+}
+
+/*==========================================================================*
  * Test BinderExtCallInterface implementation
  *
  * Every add_*_handler connects to the same signal, which is enough to
@@ -343,6 +380,44 @@ test_dummy(
 }
 
 /*==========================================================================*
+ * ssn_call_id
+ *==========================================================================*/
+
+static
+void
+test_ssn_call_id(
+    void)
+{
+    BinderExtCallSuppSvcNotify ssn;
+    BinderExtCall* ext = BINDER_EXT_CALL(g_object_new(TEST_TYPE_DUMMY_CALL,
+        NULL));
+    BinderExtCall* v1 = BINDER_EXT_CALL(g_object_new(TEST_TYPE_V1_CALL,
+        NULL));
+
+    memset(&ssn, 0, sizeof(ssn));
+    ssn.mt = TRUE;
+    ssn.code = 2;
+    ssn.index = 5;
+    ssn.call_id = 3;
+
+    /* The call id, not the index */
+    g_assert_cmpuint(binder_ext_call_get_ssn_call_id(ext, &ssn), == ,3);
+    ssn.call_id = 0;
+    g_assert_cmpuint(binder_ext_call_get_ssn_call_id(ext, &ssn), == ,0);
+
+    /* Version 1 has no call_id, whatever is where it would be */
+    ssn.call_id = 3;
+    g_assert_cmpuint(binder_ext_call_get_ssn_call_id(v1, &ssn), == ,0);
+
+    /* NULLs */
+    g_assert_cmpuint(binder_ext_call_get_ssn_call_id(NULL, &ssn), == ,0);
+    g_assert_cmpuint(binder_ext_call_get_ssn_call_id(ext, NULL), == ,0);
+
+    g_object_unref(v1);
+    g_object_unref(ext);
+}
+
+/*==========================================================================*
  * Common
  *==========================================================================*/
 
@@ -356,6 +431,7 @@ int main(int argc, char* argv[])
     g_test_add_func(TEST_("basic"), test_basic);
     g_test_add_func(TEST_("handlers"), test_handlers);
     g_test_add_func(TEST_("dummy"), test_dummy);
+    g_test_add_func(TEST_("ssn_call_id"), test_ssn_call_id);
 
     gutil_log_default.level = g_test_verbose() ?
         GLOG_LEVEL_VERBOSE : GLOG_LEVEL_NONE;
