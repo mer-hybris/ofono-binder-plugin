@@ -254,6 +254,8 @@ binder_radio_state_changed(
     }
 
     if (radio_state != RADIO_STATE_UNAVAILABLE) {
+        const RADIO_STATE prev_state = self->last_known_state;
+
         DBG_(self, "%s", binder_radio_state_string(radio_state));
         if (self->power_cycle && binder_radio_state_off(radio_state)) {
             DBG_(self, "switched off for power cycle");
@@ -261,6 +263,21 @@ binder_radio_state_changed(
         }
 
         self->last_known_state = radio_state;
+
+        if (!self->pending_req && binder_radio_state_off(radio_state) &&
+            !binder_radio_state_off(prev_state) &&
+            binder_radio_power_should_be_on(self)) {
+            /*
+             * Switched off without being asked to: the modem has
+             * restarted (a subsystem restart or a crash), and the RIL
+             * comes back with the radio off. Nothing else asks for it
+             * again, so the modem would stay off the network while
+             * oFono still counts it as online.
+             */
+            DBG_(self, "switched off by the modem, powering on again");
+            binder_radio_submit_power_request(self, TRUE);
+            return;
+        }
 
         if (self->pending_req) {
             if (binder_radio_state_on(radio_state) ==
