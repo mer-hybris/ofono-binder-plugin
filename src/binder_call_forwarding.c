@@ -118,13 +118,10 @@ binder_call_forwarding_req_new(
         binder_call_forwarding_callback_data_new(self, cb, data));
 
     /*
-     * Supplementary service requests may take a long time. Make them
-     * blocking to avoid disturbing the modem while it's talking to the
-     * carrier. These requests are typically initiated by the user from
-     * the system settings.
+     * Supplementary service requests may take a long time. Not blocking:
+     * that would hold up call control or SIM I/O on the same client.
      */
     radio_request_set_timeout(req, BINDER_SS_TIMEOUT_MS);
-    radio_request_set_blocking(req, TRUE);
     return req;
 }
 
