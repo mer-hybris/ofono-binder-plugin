@@ -318,6 +318,10 @@ binder_modem_post_sim(
     if (features & BINDER_FEATURE_SMS) {
         ofono_sms_create(ofono, 0, BINDER_DRIVER, ofono);
     }
+    /* Not post_online: IMS may stay up over Wi-Fi with the radio off */
+    if (features & BINDER_FEATURE_IMS) {
+        ofono_ims_create(ofono, BINDER_DRIVER, ofono);
+    }
     if (features & BINDER_FEATURE_DATA) {
         gprs = ofono_gprs_create(ofono, 0, BINDER_DRIVER, ofono);
         if (gprs) {
@@ -379,9 +383,6 @@ binder_modem_post_online(
     }
     if (features & BINDER_FEATURE_USSD) {
         ofono_ussd_create(ofono, 0, BINDER_DRIVER, ofono);
-    }
-    if (features & BINDER_FEATURE_IMS) {
-        ofono_ims_create(ofono, BINDER_DRIVER, ofono);
     }
     ofono_netmon_create(ofono, 0, "cellinfo", ofono);
 }
