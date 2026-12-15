@@ -31,8 +31,11 @@ typedef struct binder_ext_plugin_class {
     BinderExtSlot* (*new_slot)(BinderExtPlugin* plugin,
         RadioInstance* radio, GHashTable* params);
 
+    /* Optional data-aware slot constructor (uses reserved slot 1; NULL on older extensions) */
+    BinderExtSlot* (*new_slot_with_data)(BinderExtPlugin* plugin,
+        RadioInstance* radio, GHashTable* params, gpointer data);
+
     /* Padding for future expansion */
-    void (*_reserved1)(void);
     void (*_reserved2)(void);
     void (*_reserved3)(void);
     void (*_reserved4)(void);

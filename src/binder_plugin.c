@@ -44,6 +44,7 @@
 #include "binder_voicecall.h"
 
 #include "binder_ext_plugin.h"
+#include "binder_ext_plugin_impl.h"
 #include "binder_ext_slot.h"
 
 #include <ofono/conf.h>
@@ -446,6 +447,28 @@ static
 void
 binder_slot_free(
     BinderSlot* slot);
+
+/* Call an optional data-aware extension constructor without adding an
+ * exported symbol to libofonobinderpluginext.so. Its first reserved class
+ * slot is used for this callback; older extensions leave it NULL. */
+static BinderExtSlot*
+binder_plugin_new_ext_slot_with_data(
+    BinderExtPlugin* plugin,
+    RadioInstance* radio,
+    GHashTable* params,
+    gpointer data)
+{
+    if (G_LIKELY(plugin)) {
+        BinderExtPluginClass* klass = G_TYPE_INSTANCE_GET_CLASS(plugin,
+            BINDER_EXT_TYPE_PLUGIN, BinderExtPluginClass);
+
+        if (klass->new_slot_with_data) {
+            return klass->new_slot_with_data(plugin, radio, params, data);
+        }
+        return binder_ext_slot_new(plugin, radio, params);
+    }
+    return NULL;
+}
 
 static
 void
@@ -1430,9 +1453,9 @@ binder_slot_check(
              * extention wouldn't need anything from the RadioInstance
              * other than the binder device and the slot number.
              */
-            slot->ext_slot = binder_ext_slot_new(slot->ext_plugin,
+            slot->ext_slot = binder_plugin_new_ext_slot_with_data(slot->ext_plugin,
                 binder_slot_find_service(slot, RADIO_MODEM_INTERFACE)->
-                instance, slot->ext_params);
+                instance, slot->ext_params, io->data);
         }
 
         if (!slot->handle->enabled) {
@@ -1476,6 +1499,11 @@ binder_slot_shutdown(
     }
 
     if (kill_io) {
+        /* Shut down extension slots before tearing down io->data and
+         * disconnecting RadioClients, matching LIFO reverse of creation. */
+        binder_ext_slot_drop(slot->ext_slot);
+        slot->ext_slot = NULL;
+
         if (slot->io) {
             BinderSlotIo* io = slot->io;
 
@@ -1510,9 +1538,6 @@ binder_slot_shutdown(
 
         /* BinderClients contains pointers, not refs. Just zero it */
         memset(&slot->clients, 0, sizeof(slot->clients));
-
-        binder_ext_slot_drop(slot->ext_slot);
-        slot->ext_slot = NULL;
     }
 }
 
