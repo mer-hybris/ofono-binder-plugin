@@ -2484,8 +2484,19 @@ binder_data_api_write_setup_data_call_args_aidl(
      *   @nullable OsAppId osAppId;
      * }
      */
+    const gboolean is_ims = (setup->profile_id == RADIO_DATA_PROFILE_IMS);
+    const gboolean legacy = !is_ims ||
+        !g_strcmp0(g_getenv("OFONO_BINDER_LEGACY_PROFILE"), "1");
+    const gboolean match_all =
+        ((binder_radio_apn_types_for_profile(setup->profile_id, config) &
+            RADIO_APN_TYPE_DEFAULT) != 0) ||
+        (is_ims && !g_strcmp0(g_getenv("OFONO_BINDER_MATCH_ALL"), "1"));
+
+    DBG("setupDataCall apn %s profile %d legacy %d match_all %d", setup->apn,
+        setup->profile_id, legacy, match_all);
     gbinder_writer_start_parcelable(args, &dp);
-    gbinder_writer_append_int32(&dp, RADIO_DATA_PROFILE_INVALID);/* profileId */
+    gbinder_writer_append_int32(&dp, legacy ? RADIO_DATA_PROFILE_INVALID :
+        (gint32) setup->profile_id);                 /* profileId */
     gbinder_writer_append_string16(&dp, setup->apn); /* apn */
     gbinder_writer_append_int32(&dp, pt);   /* protocol */
     gbinder_writer_append_int32(&dp, pt);   /* roamingProtocol */
@@ -2508,7 +2519,8 @@ binder_data_api_write_setup_data_call_args_aidl(
     gbinder_writer_append_bool(&dp, FALSE); /* alwaysOn */
 
     gbinder_writer_start_parcelable(&dp, &td); /* trafficDescriptor */
-    gbinder_writer_append_string16(&td, NULL);   /* trafficDescriptor.dnn */
+    gbinder_writer_append_string16(&td,          /* trafficDescriptor.dnn */
+        legacy ? NULL : setup->apn);
     gbinder_writer_append_null_parcelable(&td);  /* trafficDescriptor.osAppId */
     gbinder_writer_finish_parcelable(&td);
     gbinder_writer_finish_parcelable(&dp);
@@ -2521,10 +2533,9 @@ binder_data_api_write_setup_data_call_args_aidl(
     gbinder_writer_append_int32(args, 0);        /* pduSessionId */
     gbinder_writer_append_null_parcelable(args); /* sliceInfo */
     /* 5G rejects the default PDN unless the match-all URSP rule is allowed
-     * (MATCH_ALL_RULE_NOT_ALLOWED); allow it for the default APN only */
-    gbinder_writer_append_bool(args,             /* matchAllRuleAllowed */
-        (binder_radio_apn_types_for_profile(setup->profile_id, config) &
-            RADIO_APN_TYPE_DEFAULT) != 0);
+     * (MATCH_ALL_RULE_NOT_ALLOWED); allow it for the default APN and
+     * optionally for IMS when OFONO_BINDER_MATCH_ALL=1 is set. */
+    gbinder_writer_append_bool(args, match_all); /* matchAllRuleAllowed */
 }
 
 static
