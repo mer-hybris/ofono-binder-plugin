@@ -11,7 +11,7 @@
 # ofono.pc adds -export-symbols-regex linker option which doesn't  work
 # on all platforms.
 #
-LDPKGS += libgbinder-radio libgbinder libglibutil gobject-2.0 glib-2.0
+LDPKGS += libgbinder-radio libgbinder libglibutil gio-2.0 gobject-2.0 glib-2.0
 PKGS = ofono $(LDPKGS)
 
 #
@@ -49,6 +49,9 @@ SRC = \
   binder_devmon_combine.c \
   binder_devmon_ds.c \
   binder_devmon_if.c \
+  binder_felix_ims.c \
+  felix_call_shadow.c \
+  felix_ims_protocol.c \
   binder_gprs.c \
   binder_gprs_context.c \
   binder_ims.c \

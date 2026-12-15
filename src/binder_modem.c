@@ -15,6 +15,7 @@
  */
 
 #include "binder_modem.h"
+#include "binder_felix_ims.h"
 #include "binder_network.h"
 #include "binder_radio.h"
 #include "binder_sim_card.h"
@@ -388,6 +389,19 @@ binder_modem_post_online(
 
 static
 void
+binder_modem_continue_offline(
+    gpointer user_data)
+{
+    BinderModemPriv* self = user_data;
+    struct binder_radio* radio = self->pub.radio;
+
+    binder_radio_set_online(radio, FALSE);
+    binder_radio_power_off(radio, RADIO_POWER_TAG(self));
+    binder_modem_schedule_online_check(self);
+}
+
+static
+void
 binder_modem_set_online(
     struct ofono_modem* ofono,
     ofono_bool_t online,
@@ -401,21 +415,29 @@ binder_modem_set_online(
 
     DBG_(self, "going %sline", online ? "on" : "off");
 
-    binder_radio_set_online(radio, online);
     if (online) {
+        binder_felix_ims_cancel_offline(modem->ext);
+        binder_radio_set_online(radio, TRUE);
         binder_radio_power_on(radio, RADIO_POWER_TAG(self));
         req = &self->set_online;
+        req->cb = cb;
+        req->data = data;
+        gutil_source_remove(req->timeout_id);
+        req->timeout_id = g_timeout_add_seconds(ONLINE_TIMEOUT_SECS,
+            binder_modem_online_request_timeout, req);
+        binder_modem_schedule_online_check(self);
     } else {
-        binder_radio_power_off(radio, RADIO_POWER_TAG(self));
         req = &self->set_offline;
+        req->cb = cb;
+        req->data = data;
+        gutil_source_remove(req->timeout_id);
+        req->timeout_id = g_timeout_add_seconds(ONLINE_TIMEOUT_SECS,
+            binder_modem_online_request_timeout, req);
+        if (!binder_felix_ims_prepare_offline(modem->ext,
+            binder_modem_continue_offline, self)) {
+            binder_modem_continue_offline(self);
+        }
     }
-
-    req->cb = cb;
-    req->data = data;
-    gutil_source_remove(req->timeout_id);
-    req->timeout_id = g_timeout_add_seconds(ONLINE_TIMEOUT_SECS,
-        binder_modem_online_request_timeout, req);
-    binder_modem_schedule_online_check(self);
 }
 
 static
@@ -481,6 +503,7 @@ binder_modem_remove(
     gutil_source_remove(self->set_online.timeout_id);
     gutil_source_remove(self->set_offline.timeout_id);
 
+    binder_felix_ims_cancel_offline(modem->ext);
     binder_ext_slot_unref(modem->ext);
     binder_ims_reg_unref(modem->ims);
     binder_network_unref(modem->network);

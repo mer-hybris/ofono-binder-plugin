@@ -20,6 +20,8 @@
 #include "binder_ims_reg.h"
 #include "binder_util.h"
 #include "binder_voicecall.h"
+#include "binder_felix_ims.h"
+#include "felix_call_shadow.h"
 
 #include "binder_ext_slot.h"
 #include "binder_ext_call.h"
@@ -141,6 +143,7 @@ typedef struct binder_voicecall {
     enum binder_voicecall_dial_state dial_state;
     GUtilIntArray* dial_ids;
     GUtilIntArray* local_release_ids;
+    FelixCallShadowTable* ext_shadow_calls;
     GUtilIdleQueue* idleq;
     GUtilRing* dtmf_queue;
     GUtilInts* local_hangup_reasons;
@@ -454,6 +457,66 @@ binder_voicecall_list_find_call_link_with_id(
 }
 
 static
+gboolean
+binder_voicecall_radio_matches_ims_call(
+    BinderVoiceCall* self,
+    const BinderVoiceCallInfo* radio,
+    const BinderVoiceCallInfo* ims)
+{
+    if (self->ext && radio && !radio->ext && ims && ims->ext == self->ext) {
+        return felix_call_shadow_calls_match(
+            !!(binder_ext_call_get_interface_flags(self->ext) &
+                BINDER_EXT_CALL_INTERFACE_FLAG_IMS_REQUIRED),
+            radio->oc.direction, radio->oc.type, radio->oc.status,
+            radio->oc.phone_number.number, ims->oc.direction, ims->oc.type,
+            ims->oc.status, ims->oc.phone_number.number);
+    }
+    return FALSE;
+}
+
+static
+void
+binder_voicecall_shadow_ril_call(
+    BinderVoiceCall* self,
+    const BinderVoiceCallInfo* call,
+    guint ims_call_id)
+{
+    DBG_(self, "matched RIL call %u to IMS call %u", call->oc.id, ims_call_id);
+    felix_call_shadow_table_remember(self->ext_shadow_calls, call->oc.id,
+        call->oc.direction, call->oc.type, call->oc.phone_number.number);
+}
+
+static
+GSList*
+binder_voicecall_filter_shadowed_ril_calls(
+    BinderVoiceCall* self,
+    GSList* list,
+    gboolean prune_missing)
+{
+    GSList** ptr = &list;
+
+    felix_call_shadow_table_begin_scan(self->ext_shadow_calls);
+
+    while (*ptr) {
+        GSList* link = *ptr;
+        BinderVoiceCallInfo* call = link->data;
+        if (!call->ext && felix_call_shadow_table_is_shadowed(
+            self->ext_shadow_calls, call->oc.id, call->oc.direction,
+            call->oc.type, call->oc.phone_number.number)) {
+            DBG_(self, "suppressing duplicate RIL call %u", call->oc.id);
+            *ptr = link->next;
+            binder_voicecall_info_free(call);
+            g_slist_free_1(link);
+            continue;
+        }
+        ptr = &link->next;
+    }
+
+    felix_call_shadow_table_end_scan(self->ext_shadow_calls, prune_missing);
+    return list;
+}
+
+static
 GSList*
 binder_voicecall_merge_ext_calls(
     BinderVoiceCall* self,
@@ -473,6 +536,22 @@ binder_voicecall_merge_ext_calls(
 
         if (!!call->ext == keep_ext &&
             !binder_voicecall_list_find_call_link_with_id(list, call->oc.id)) {
+            GSList* n;
+            gboolean duplicate = FALSE;
+
+            for (n = list; n; n = n->next) {
+                const BinderVoiceCallInfo* other = n->data;
+                if (keep_ext && binder_voicecall_radio_matches_ims_call(self,
+                    other, call)) {
+                    binder_voicecall_shadow_ril_call(self, other, call->oc.id);
+                } else if (!keep_ext &&
+                    binder_voicecall_radio_matches_ims_call(self, call, other)) {
+                    binder_voicecall_shadow_ril_call(self, call, other->oc.id);
+                    duplicate = TRUE;
+                    break;
+                }
+            }
+            if (duplicate) continue;
             list = g_slist_insert_sorted(list,
                 g_slice_dup(BinderVoiceCallInfo, call),
                 binder_voicecall_info_compare);
@@ -884,8 +963,9 @@ binder_voicecall_clcc_poll_cb(
     }
 
     /* Merge the ongoing ext calls since IRadio may not report them */
-    binder_voicecall_set_calls(self,
-        binder_voicecall_merge_ext_calls(self, list, TRUE));
+    list = binder_voicecall_merge_ext_calls(self, list, TRUE);
+    list = binder_voicecall_filter_shadowed_ril_calls(self, list, TRUE);
+    binder_voicecall_set_calls(self, list);
 }
 
 static
@@ -1321,11 +1401,29 @@ binder_voicecall_dial(
             binder_voicecall_dial_started(self, cb, data);
             return;
         }
+        if (binder_felix_ims_should_block_cs_dial(self->ext, phstr)) {
+            struct ofono_error err;
+
+            DBG_(self, "rejecting CS RIL fallback after IMS dial declined");
+            self->ext_req_id = 0;
+            cb(binder_error_failure(&err), data);
+            return;
+        }
+    } else if (binder_felix_ims_should_block_cs_dial(self->ext, phstr)) {
+        struct ofono_error err;
+
+        DBG_(self, "rejecting ordinary CS RIL dial while IMS registration is active");
+        self->ext_req_id = 0;
+        cb(binder_error_failure(&err), data);
+        return;
     } else {
         self->ext_req_id = 0;
     }
 
     /* Default action */
+    if (!binder_voicecall_have_ext_call(self)) {
+        felix_call_shadow_table_clear(self->ext_shadow_calls);
+    }
     DBG_(self, "%s,%d,0", phstr, clir);
     req = radio_request_new2(self->voice_g, api->voice_dial_req, &args,
         binder_voicecall_dial_cb, NULL, self);
@@ -2354,8 +2452,9 @@ binder_voicecall_ext_calls_changed(
     }
 
     /* Merge the IRadio calls back into the list */
-    binder_voicecall_set_calls(self,
-        binder_voicecall_merge_ext_calls(self, list, FALSE));
+    list = binder_voicecall_merge_ext_calls(self, list, FALSE);
+    list = binder_voicecall_filter_shadowed_ril_calls(self, list, FALSE);
+    binder_voicecall_set_calls(self, list);
 }
 
 static
@@ -2367,8 +2466,19 @@ binder_voicecall_ext_call_disconnected(
     void* user_data)
 {
     BinderVoiceCall* self = user_data;
+    const BinderVoiceCallInfo* call =
+        binder_voicecall_find_call_with_id(self, call_id);
 
-    if (binder_voicecall_find_call_link_with_id(self, call_id)) {
+    if (call) {
+        if (call->ext == ext &&
+            (binder_ext_call_get_interface_flags(ext) &
+                BINDER_EXT_CALL_INTERFACE_FLAG_IMS_REQUIRED) &&
+            call->oc.type == OFONO_CALL_MODE_VOICE &&
+            call->oc.direction == OFONO_CALL_DIRECTION_MOBILE_ORIGINATED) {
+            felix_call_shadow_table_note_ims_disconnect(
+                self->ext_shadow_calls, call->oc.direction, call->oc.type,
+                call->oc.phone_number.number);
+        }
         DBG_(self, "ext call %u disconnected", call_id);
         binder_voicecall_remove_call_id(self, call_id);
         binder_voicecall_clear_dtmf_queue(self);
@@ -2491,6 +2601,7 @@ binder_voicecall_probe(
     self->local_hangup_reasons = gutil_ints_ref(cfg->local_hangup_reasons);
     self->remote_hangup_reasons = gutil_ints_ref(cfg->remote_hangup_reasons);
     self->local_release_ids = gutil_int_array_new();
+    self->ext_shadow_calls = felix_call_shadow_table_new();
     self->dial_ids = gutil_int_array_new();
     self->idleq = gutil_idle_queue_new();
     self->ims_reg = binder_ims_reg_ref(modem->ims);
@@ -2536,6 +2647,7 @@ binder_voicecall_remove(
     gutil_ints_unref(self->local_hangup_reasons);
     gutil_ints_unref(self->remote_hangup_reasons);
     gutil_int_array_free(self->local_release_ids, TRUE);
+    felix_call_shadow_table_free(self->ext_shadow_calls);
     gutil_int_array_free(self->dial_ids, TRUE);
     gutil_source_remove(self->dial_timeout_id);
     gutil_idle_queue_free(self->idleq);

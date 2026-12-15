@@ -23,6 +23,7 @@
 #include "binder_data.h"
 #include "binder_devinfo.h"
 #include "binder_devmon.h"
+#include "binder_felix_ims.h"
 #include "binder_gprs.h"
 #include "binder_gprs_context.h"
 #include "binder_ims.h"
@@ -2856,6 +2857,9 @@ binder_plugin_init(void)
     };
 
     DBG("");
+
+    /* Register built-in opt-in IMS extensions before slot configuration is parsed. */
+    binder_felix_ims_register();
 
     /* Register the slot driver */
     binder_driver_reg = ofono_slot_driver_register(&binder_slot_driver);
