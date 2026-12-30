@@ -1689,6 +1689,7 @@ binder_network_fill_radio_data_profile_hidl(
     dp->authType = binder_radio_auth_from_ofono_method(src->auth_method);
     dp->supportedApnTypesBitmap = binder_radio_apn_types_for_profile(src->id,
         dpc);
+    dp->bearerBitmap = binder_radio_bearers_for_profile(src->id);
     dp->enabled = TRUE;
     return dp;
 }
@@ -2180,6 +2181,7 @@ binder_network_fill_radio_data_profile_hidl_1_4(
     dp->authType = binder_radio_auth_from_ofono_method(src->auth_method);
     dp->supportedApnTypesBitmap = binder_radio_apn_types_for_profile(src->id,
         dpc);
+    dp->bearerBitmap = binder_radio_bearers_for_profile(src->id);
     dp->enabled = TRUE;
     dp->preferred = TRUE;
     return dp;
@@ -2275,6 +2277,7 @@ binder_network_fill_radio_data_profile_1_5(
     dp->authType = binder_radio_auth_from_ofono_method(src->auth_method);
     dp->supportedApnTypesBitmap = binder_radio_apn_types_for_profile(src->id,
         dpc);
+    dp->bearerBitmap = binder_radio_bearers_for_profile(src->id);
     dp->enabled = TRUE;
     dp->preferred = TRUE;
     return dp;
