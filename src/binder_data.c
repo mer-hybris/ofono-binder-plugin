@@ -157,7 +157,8 @@ typedef enum binder_data_request_flags {
     DATA_REQUEST_FLAG_COMPLETED = 0x1,
     DATA_REQUEST_FLAG_SUBMISSION_FAILURE = 0x2,
     DATA_REQUEST_FLAG_CANCEL_WHEN_ALLOWED = 0x4,
-    DATA_REQUEST_FLAG_CANCEL_WHEN_DISALLOWED = 0x8
+    DATA_REQUEST_FLAG_CANCEL_WHEN_DISALLOWED = 0x8,
+    DATA_REQUEST_FLAG_DEACTIVATE = 0x10
 } BINDER_DATA_REQUEST_FLAGS;
 
 struct binder_data_request {
@@ -578,17 +579,48 @@ binder_data_call_list_equal(
     return (!l1 && !l2);
 }
 
+/* Take ownership if the call list changes. A fresh setup can reuse a CID. */
 static
 gboolean
-binder_data_call_list_contains(
-    GSList* l,
-    const BinderDataCall* call)
+binder_data_call_store(
+    BinderDataObject* self,
+    BinderDataCall* call,
+    const char* apn)
 {
-    while (l) {
-        if (binder_data_call_equal(l->data, call)) {
+    BinderData* data = &self->pub;
+    gpointer key = GINT_TO_POINTER(call->cid);
+    const BinderDataCallInfo* ci = g_hash_table_lookup(self->call_info, key);
+    GSList* link = g_slist_find_custom(data->calls, call,
+        binder_data_call_compare);
+
+    /* Preserve other contexts sharing this APN. */
+    if (!ci || g_strcmp0(ci->apn, apn)) {
+        g_hash_table_insert(self->call_info, key, binder_data_call_info_new(apn));
+    }
+    if (link) {
+        if (binder_data_call_equal(link->data, call)) {
+            return FALSE;
+        }
+        binder_data_call_free(link->data);
+        link->data = call;
+    } else {
+        data->calls = g_slist_insert_sorted(data->calls, call,
+            binder_data_call_compare);
+    }
+    return TRUE;
+}
+
+static
+gboolean
+binder_data_call_deactivating(
+    const BinderDataRequest* dr,
+    int cid)
+{
+    for (; dr; dr = dr->next) {
+        if ((dr->flags & DATA_REQUEST_FLAG_DEACTIVATE) &&
+            G_CAST(dr, BinderDataRequestDeact, req)->cid == cid) {
             return TRUE;
         }
-        l = l->next;
     }
     return FALSE;
 }
@@ -627,7 +659,18 @@ binder_data_call_find_apn(
             const BinderDataCallInfo* ci = value;
 
             if (!g_strcmp0(ci->apn, apn)) {
-                return binder_data_call_find(data->calls, GPOINTER_TO_INT(key));
+                const int cid = GPOINTER_TO_INT(key);
+                const BinderDataCall* call = binder_data_call_find(data->calls,
+                    cid);
+
+                /* Keep the APN mapping even if teardown gets cancelled. */
+                if (call && call->status == RADIO_DATA_CALL_FAIL_NONE &&
+                    call->active != RADIO_DATA_CALL_INACTIVE &&
+                    call->ifname && call->ifname[0] &&
+                    !binder_data_call_deactivating(self->pending_req, cid) &&
+                    !binder_data_call_deactivating(self->req_queue, cid)) {
+                    return call;
+                }
             }
         }
     }
@@ -1235,12 +1278,8 @@ binder_data_call_setup_cb(
             binder_data_manager_check_network_mode(self->dm);
         }
 
-        if (!binder_data_call_list_contains(data->calls, call)) {
-            data->calls = g_slist_insert_sorted(data->calls, call,
-                binder_data_call_compare);
+        if (binder_data_call_store(self, call, setup->apn)) {
             DBG_(self, "new data call %u '%s'", call->cid, setup->apn);
-            g_hash_table_insert(self->call_info, GINT_TO_POINTER(call->cid),
-                binder_data_call_info_new(setup->apn));
             binder_base_queue_property_change(base, BINDER_DATA_PROPERTY_CALLS);
             free_call = NULL;
         }
@@ -1449,6 +1488,7 @@ binder_data_call_deact_new(
     BinderDataRequest* dr = &deact->req;
 
     deact->cid = cid;
+    dr->flags = DATA_REQUEST_FLAG_DEACTIVATE;
     dr->cb.deact = cb;
     dr->arg = arg;
     dr->data = data;
