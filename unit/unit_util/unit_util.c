@@ -267,6 +267,25 @@ test_strv_from_hidl_link_address_vec(
 }
 
 /*==========================================================================*
+ * bearers_for_profile
+ *==========================================================================*/
+
+static
+void
+test_bearers_for_profile(
+    void)
+{
+    const RADIO_ACCESS_FAMILY ims =
+        binder_radio_bearers_for_profile(RADIO_DATA_PROFILE_IMS);
+
+    g_assert_cmpuint(ims & RAF_IWLAN, == ,RAF_IWLAN);
+    g_assert_cmpuint(ims & RAF_LTE, == ,RAF_LTE);
+    g_assert_cmpuint(ims & RAF_NR, == ,RAF_NR);
+    g_assert_cmpuint(binder_radio_bearers_for_profile
+        (RADIO_DATA_PROFILE_DEFAULT), == ,RAF_NONE);
+}
+
+/*==========================================================================*
  * Common
  *==========================================================================*/
 
@@ -277,6 +296,7 @@ int main(int argc, char* argv[])
 {
     g_test_init(&argc, &argv, NULL);
     g_test_add_func(TEST_("array_count"), test_array_count);
+    g_test_add_func(TEST_("bearers_for_profile"), test_bearers_for_profile);
     g_test_add_func(TEST_("copy_hidl_string"), test_copy_hidl_string);
     g_test_add_func(TEST_("strv_from_hidl_link_address_vec"),
         test_strv_from_hidl_link_address_vec);

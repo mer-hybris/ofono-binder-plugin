@@ -135,6 +135,20 @@ binder_radio_apn_types_for_profile(
     return apn_types;
 }
 
+RADIO_ACCESS_FAMILY
+binder_radio_bearers_for_profile(
+    guint profile_id)
+{
+    /*
+     * Zero means unspecified, which MediaTek RIL expands to everything
+     * except IWLAN. That makes IMS over Wi-Fi impossible.
+     */
+    return (profile_id == RADIO_DATA_PROFILE_IMS) ?
+        (RADIO_ACCESS_FAMILY_GSM | RADIO_ACCESS_FAMILY_UMTS |
+         RADIO_ACCESS_FAMILY_LTE | RADIO_ACCESS_FAMILY_NR |
+         RAF_IWLAN) : RAF_NONE;
+}
+
 RADIO_PDP_PROTOCOL_TYPE
 binder_proto_from_ofono_proto(
     enum ofono_gprs_proto proto)

@@ -2475,7 +2475,8 @@ binder_network_fill_radio_data_profile_aidl(
     gbinder_writer_append_bool(&info, TRUE);  /* enabled */
     gbinder_writer_append_int32(&info,        /* supportedApnTypesBitmap */
         binder_radio_apn_types_for_profile(src->id, dpc));
-    gbinder_writer_append_int32(&info, 0);    /* bearerBitmap */
+    gbinder_writer_append_int32(&info,        /* bearerBitmap */
+        binder_radio_bearers_for_profile(src->id));
     gbinder_writer_append_int32(&info, 0);    /* mtuV4 */
     gbinder_writer_append_int32(&info, 0);    /* mtuV6 */
     gbinder_writer_append_bool(&info, TRUE);  /* preferred */
