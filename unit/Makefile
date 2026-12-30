@@ -4,6 +4,7 @@
 
 all:
 %:
+	@$(MAKE) -C unit_apn $*
 	@$(MAKE) -C unit_base $*
 	@$(MAKE) -C unit_ext_call $*
 	@$(MAKE) -C unit_ext_ims $*
