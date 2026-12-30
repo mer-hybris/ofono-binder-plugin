@@ -71,6 +71,11 @@ binder_radio_apn_types_for_profile(
     const BinderDataProfileConfig* config)
     BINDER_INTERNAL;
 
+RADIO_ACCESS_FAMILY
+binder_radio_bearers_for_profile(
+    guint profile_id)
+    BINDER_INTERNAL;
+
 RADIO_PDP_PROTOCOL_TYPE
 binder_proto_from_ofono_proto(
     enum ofono_gprs_proto proto)
