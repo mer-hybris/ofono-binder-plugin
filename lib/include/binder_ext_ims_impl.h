@@ -57,8 +57,9 @@ typedef struct binder_ext_ims_interface {
     gboolean (*supports_wifi_calling)(BinderExtIms* ext);
     void (*set_wifi_calling)(BinderExtIms* ext, gboolean enabled);
 
+    BINDER_EXT_IMS_WFC_PREFERENCE (*get_wfc_preference)(BinderExtIms* ext);
+
     /* Padding for future expansion */
-    void (*_reserved3)(void);
     void (*_reserved4)(void);
     void (*_reserved5)(void);
     void (*_reserved6)(void);
