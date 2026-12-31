@@ -94,6 +94,15 @@ BINDER_EXT_IMS_REGISTRATION_TECHNOLOGY
 binder_ext_ims_get_registration_technology(
     BinderExtIms* ext);
 
+gboolean
+binder_ext_ims_supports_wifi_calling(
+    BinderExtIms* ext);
+
+void
+binder_ext_ims_set_wifi_calling(
+    BinderExtIms* ext,
+    gboolean enabled);
+
 guint
 binder_ext_ims_set_registration(
     BinderExtIms* ext,

@@ -77,6 +77,29 @@ binder_ext_ims_get_registration_technology(
     return BINDER_EXT_IMS_REGISTRATION_TECHNOLOGY_UNKNOWN;
 }
 
+gboolean
+binder_ext_ims_supports_wifi_calling(
+    BinderExtIms* self)
+{
+    if (self) {
+        BinderExtImsInterface* iface = GET_IFACE(self);
+
+        return iface->version >= 3 && iface->set_wifi_calling &&
+            iface->supports_wifi_calling && iface->supports_wifi_calling(self);
+    }
+    return FALSE;
+}
+
+void
+binder_ext_ims_set_wifi_calling(
+    BinderExtIms* self,
+    gboolean enabled)
+{
+    if (binder_ext_ims_supports_wifi_calling(self)) {
+        GET_IFACE(self)->set_wifi_calling(self, enabled);
+    }
+}
+
 guint
 binder_ext_ims_set_registration(
     BinderExtIms* self,

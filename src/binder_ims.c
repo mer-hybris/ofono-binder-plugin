@@ -218,6 +218,17 @@ binder_ims_start(
 }
 
 static
+void
+binder_ims_set_wifi_calling(
+    struct ofono_ims* handle,
+    ofono_bool_t enabled)
+{
+    BinderIms* self = binder_ims_get_data(handle);
+
+    binder_ext_ims_set_wifi_calling(self->ext, enabled);
+}
+
+static
 int
 binder_ims_probe(
     struct ofono_ims* handle,
@@ -235,6 +246,9 @@ binder_ims_probe(
         BINDER_EXT_TYPE_IMS));
     self->start_id = g_idle_add(binder_ims_start, self);
     ofono_ims_set_data(handle, self);
+    if (binder_ext_ims_supports_wifi_calling(self->ext)) {
+        ofono_ims_set_wifi_calling_handler(handle, binder_ims_set_wifi_calling);
+    }
     return 0;
 }
 
@@ -251,6 +265,7 @@ binder_ims_remove(
 
     if (self->ext) {
         binder_ext_ims_cancel(self->ext, self->ext_req_id);
+        binder_ext_ims_set_wifi_calling(self->ext, FALSE);
         binder_ext_ims_unref(self->ext);
     }
 

@@ -22,7 +22,7 @@
 
 G_BEGIN_DECLS
 
-#define BINDER_EXT_IMS_INTERFACE_VERSION 2
+#define BINDER_EXT_IMS_INTERFACE_VERSION 3
 
 /*
  * Implementation sets field to BINDER_EXT_IMS_INTERFACE_VERSION.
@@ -53,9 +53,11 @@ typedef struct binder_ext_ims_interface {
     BINDER_EXT_IMS_REGISTRATION_TECHNOLOGY
         (*get_registration_technology)(BinderExtIms* ext); /* Interface version 2 */
 
+    /* Interface version 3 */
+    gboolean (*supports_wifi_calling)(BinderExtIms* ext);
+    void (*set_wifi_calling)(BinderExtIms* ext, gboolean enabled);
+
     /* Padding for future expansion */
-    void (*_reserved1)(void);
-    void (*_reserved2)(void);
     void (*_reserved3)(void);
     void (*_reserved4)(void);
     void (*_reserved5)(void);

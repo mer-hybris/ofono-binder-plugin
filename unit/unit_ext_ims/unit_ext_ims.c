@@ -73,6 +73,7 @@ test_dummy_ims_class_init(
 typedef GObjectClass TestImsClass;
 typedef struct test_ims {
     GObject parent;
+    gboolean wifi_calling;
     int cancelled;
 } TestIms;
 
@@ -93,6 +94,23 @@ enum test_ims_signal {
 #define TEST_SIGNAL_STATE_CHANGED_NAME  "test-ims-state-changed"
 
 static guint test_ims_signals[TEST_SIGNAL_COUNT] = { 0 };
+
+static
+gboolean
+test_ims_supports_wifi_calling(
+    BinderExtIms* ext)
+{
+    return TRUE;
+}
+
+static
+void
+test_ims_set_wifi_calling(
+    BinderExtIms* ext,
+    gboolean enabled)
+{
+    TEST_IMS(ext)->wifi_calling = enabled;
+}
 
 static
 BINDER_EXT_IMS_STATE
@@ -154,6 +172,8 @@ test_ims_iface_init(
     iface->set_registration = test_ims_set_registration;
     iface->cancel = test_ims_cancel;
     iface->add_state_handler = test_ims_add_state_handler;
+    iface->supports_wifi_calling = test_ims_supports_wifi_calling;
+    iface->set_wifi_calling = test_ims_set_wifi_calling;
     iface->get_registration_technology = test_ims_get_registration_technology;
 }
 
@@ -218,6 +238,13 @@ test_basic(
     g_assert_cmpint(binder_ext_ims_add_state_handler(NULL, NULL, NULL), == ,0);
     g_assert_cmpint(binder_ext_ims_add_state_handler(ims, NULL, NULL), == ,0);
 
+    g_assert(!binder_ext_ims_supports_wifi_calling(NULL));
+    g_assert(binder_ext_ims_supports_wifi_calling(ims));
+    binder_ext_ims_set_wifi_calling(ims, TRUE);
+    g_assert(TEST_IMS(ims)->wifi_calling);
+    binder_ext_ims_set_wifi_calling(ims, FALSE);
+    g_assert(!TEST_IMS(ims)->wifi_calling);
+
     /* Basic operations */
     g_assert(binder_ext_ims_ref(ims) == ims);
     binder_ext_ims_unref(ims);
@@ -260,6 +287,8 @@ test_dummy(
         BINDER_EXT_IMS_STATE_UNKNOWN);
     g_assert_cmpint(binder_ext_ims_get_registration_technology(ims), == ,
         BINDER_EXT_IMS_REGISTRATION_TECHNOLOGY_UNKNOWN);
+    g_assert(!binder_ext_ims_supports_wifi_calling(ims));
+    binder_ext_ims_set_wifi_calling(ims, TRUE);
     g_assert_cmpint(binder_ext_ims_set_registration(ims,
         BINDER_EXT_IMS_REGISTRATION_ON, NULL, NULL, NULL), == ,0);
     g_assert(!binder_ext_ims_add_state_handler(ims, test_not_reached, NULL));
