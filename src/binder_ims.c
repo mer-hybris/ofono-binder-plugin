@@ -94,13 +94,23 @@ binder_ims_register_complete(
 
 static
 void
-binder_ims_notify(
+binder_ims_notify_technology(
     BinderIms* self)
 {
-    BinderImsReg* ims = self->ims;
+    enum ofono_ims_registration_technology technology;
 
-    ofono_ims_status_notify(self->handle, ims->registered,
-        ims->registered ? ims->caps : 0);
+    switch (self->ims->registration_technology) {
+    case BINDER_EXT_IMS_REGISTRATION_TECHNOLOGY_CELLULAR:
+        technology = OFONO_IMS_REGISTRATION_TECHNOLOGY_CELLULAR;
+        break;
+    case BINDER_EXT_IMS_REGISTRATION_TECHNOLOGY_IWLAN:
+        technology = OFONO_IMS_REGISTRATION_TECHNOLOGY_IWLAN;
+        break;
+    default:
+        technology = OFONO_IMS_REGISTRATION_TECHNOLOGY_UNKNOWN;
+        break;
+    }
+    ofono_ims_registration_technology_notify(self->handle, technology);
 }
 
 static
@@ -113,8 +123,12 @@ binder_ims_registration_changed(
     BinderIms* self = user_data;
 
     DBG_(self, "");
-    GASSERT(property == BINDER_IMS_REG_PROPERTY_REGISTERED);
-    binder_ims_notify(self);
+    if (property == BINDER_IMS_REG_PROPERTY_REGISTERED) {
+        ofono_ims_status_notify(self->handle, reg->registered,
+            reg->registered ? reg->caps : 0);
+    } else if (property == BINDER_IMS_REG_PROPERTY_REGISTRATION_TECHNOLOGY) {
+        binder_ims_notify_technology(self);
+    }
 }
 
 static
@@ -192,11 +206,26 @@ binder_ims_start(
 
     GASSERT(!self->event_id);
     self->event_id = binder_ims_reg_add_property_handler(self->ims,
-        BINDER_IMS_REG_PROPERTY_REGISTERED, binder_ims_registration_changed,
+        BINDER_IMS_REG_PROPERTY_ANY, binder_ims_registration_changed,
         self);
 
     ofono_ims_register(self->handle);
+    /* The initial registration status callback doesn't carry the bearer. */
+    if (self->ims->registered) {
+        binder_ims_notify_technology(self);
+    }
     return G_SOURCE_REMOVE;
+}
+
+static
+void
+binder_ims_set_wifi_calling(
+    struct ofono_ims* handle,
+    ofono_bool_t enabled)
+{
+    BinderIms* self = binder_ims_get_data(handle);
+
+    binder_ext_ims_set_wifi_calling(self->ext, enabled);
 }
 
 static
@@ -217,6 +246,9 @@ binder_ims_probe(
         BINDER_EXT_TYPE_IMS));
     self->start_id = g_idle_add(binder_ims_start, self);
     ofono_ims_set_data(handle, self);
+    if (binder_ext_ims_supports_wifi_calling(self->ext)) {
+        ofono_ims_set_wifi_calling_handler(handle, binder_ims_set_wifi_calling);
+    }
     return 0;
 }
 
@@ -233,6 +265,7 @@ binder_ims_remove(
 
     if (self->ext) {
         binder_ext_ims_cancel(self->ext, self->ext_req_id);
+        binder_ext_ims_set_wifi_calling(self->ext, FALSE);
         binder_ext_ims_unref(self->ext);
     }
 

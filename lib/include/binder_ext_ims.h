@@ -25,7 +25,8 @@ G_BEGIN_DECLS
 typedef enum binder_ext_ims_interface_flags {
     BINDER_EXT_IMS_INTERFACE_NO_FLAGS = 0,
     BINDER_EXT_IMS_INTERFACE_FLAG_SMS_SUPPORT = 0x01,
-    BINDER_EXT_IMS_INTERFACE_FLAG_VOICE_SUPPORT = 0x02
+    BINDER_EXT_IMS_INTERFACE_FLAG_VOICE_SUPPORT = 0x02,
+    BINDER_EXT_IMS_INTERFACE_FLAG_WFC_PREFERENCE_SUPPORT = 0x04
 } BINDER_EXT_IMS_INTERFACE_FLAGS;
 
 typedef enum binder_ext_ims_state {
@@ -34,6 +35,19 @@ typedef enum binder_ext_ims_state {
     BINDER_EXT_IMS_STATE_REGISTERING,
     BINDER_EXT_IMS_STATE_REGISTERED
 } BINDER_EXT_IMS_STATE;
+
+typedef enum binder_ext_ims_registration_technology {
+    BINDER_EXT_IMS_REGISTRATION_TECHNOLOGY_UNKNOWN,
+    BINDER_EXT_IMS_REGISTRATION_TECHNOLOGY_CELLULAR,
+    BINDER_EXT_IMS_REGISTRATION_TECHNOLOGY_IWLAN
+} BINDER_EXT_IMS_REGISTRATION_TECHNOLOGY;
+
+typedef enum binder_ext_ims_wfc_preference {
+    BINDER_EXT_IMS_WFC_PREFERENCE_UNKNOWN,
+    BINDER_EXT_IMS_WFC_PREFERENCE_WLAN_PREFERRED,
+    BINDER_EXT_IMS_WFC_PREFERENCE_CELLULAR_PREFERRED,
+    BINDER_EXT_IMS_WFC_PREFERENCE_WLAN_ONLY
+} BINDER_EXT_IMS_WFC_PREFERENCE;
 
 typedef enum binder_ext_ims_flags {
     BINDER_EXT_IMS_NO_FLAGS = 0,
@@ -83,6 +97,19 @@ binder_ext_ims_get_interface_flags(
 BINDER_EXT_IMS_STATE
 binder_ext_ims_get_state(
     BinderExtIms* ext);
+
+BINDER_EXT_IMS_REGISTRATION_TECHNOLOGY
+binder_ext_ims_get_registration_technology(
+    BinderExtIms* ext);
+
+gboolean
+binder_ext_ims_supports_wifi_calling(
+    BinderExtIms* ext);
+
+void
+binder_ext_ims_set_wifi_calling(
+    BinderExtIms* ext,
+    gboolean enabled);
 
 guint
 binder_ext_ims_set_registration(

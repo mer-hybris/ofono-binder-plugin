@@ -544,8 +544,9 @@ binder_sms_send(
         binder_sms_submit_cbd_unref(cbd);
     }
 
-    /* No luck with ext api, try the regular one */
-    if (!(cbd->flags & BINDER_SMS_SEND_FLAG_TRIED_IRADIO_API)) {
+    /* Only fall back to the cellular radio while it is online. */
+    if (self->watch->online &&
+        !(cbd->flags & BINDER_SMS_SEND_FLAG_TRIED_IRADIO_API)) {
         char* tpdu;
         const int smsc_len = cbd->pdu_len - cbd->tpdu_len;
         char* smsc = NULL;

@@ -124,6 +124,8 @@ binder_ims_reg_query_done(
          * IRadioNetworkResponse.aidl:
          * void getImsRegistrationStateResponse(in RadioResponseInfo info,
          *     in boolean isRegistered, in RadioTechnologyFamily ratFamily);
+         *
+         * The radio technology family doesn't identify the IMS bearer.
          */
         gbinder_reader_copy(&reader, args);
         if (gbinder_reader_read_bool(&reader, &registered) &&
@@ -173,6 +175,9 @@ binder_ims_reg_update_state(
 {
     const BINDER_EXT_IMS_STATE state = binder_ext_ims_get_state(self->ext);
     const gboolean registered = (state == BINDER_EXT_IMS_STATE_REGISTERED);
+    const BINDER_EXT_IMS_REGISTRATION_TECHNOLOGY technology = registered ?
+        binder_ext_ims_get_registration_technology(self->ext) :
+        BINDER_EXT_IMS_REGISTRATION_TECHNOLOGY_UNKNOWN;
     BinderImsReg* ims = &self->pub;
 
     if (ims->registered != registered) {
@@ -180,6 +185,12 @@ binder_ims_reg_update_state(
         DBG_(self, "%sregistered", registered ? "" : "not ");
         binder_base_queue_property_change(&self->base,
             BINDER_IMS_REG_PROPERTY_REGISTERED);
+    }
+    if (ims->registration_technology != technology) {
+        ims->registration_technology = technology;
+        DBG_(self, "registration technology %d", technology);
+        binder_base_queue_property_change(&self->base,
+            BINDER_IMS_REG_PROPERTY_REGISTRATION_TECHNOLOGY);
     }
 }
 
